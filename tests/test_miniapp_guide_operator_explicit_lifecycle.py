@@ -4,7 +4,7 @@ import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event, local
 from uuid import uuid4
 
 import pytest
@@ -404,6 +404,113 @@ def test_concurrent_identical_session_acceptance_and_ack():
         )
     assert [r[0] for r in results] == [200, 200]
     assert len(rows(event["payload"]["assignment_id"])) == 2
+
+
+@pytest.mark.parametrize("shared_event_id", [False, True])
+def test_concurrent_ack_rechecks_replay_after_competing_commit(
+    monkeypatch, shared_event_id
+):
+    """Both miss preflight; one commits before the other's mutable-state check."""
+    event = seed()
+    receive(event)
+    assert decision(event, "accept")[0] == 200
+    receive(published(event))
+    identity = event["payload"]["assignment_id"]
+    before = fingerprint()
+    effective_before = rows(identity)
+    start, missed = Barrier(2), Barrier(2)
+    winner_finished = Event()
+    context = local()
+    lookup = domain.get_guide_operator_version_acknowledgement
+
+    def competing_lookup(**kwargs):
+        result = lookup(**kwargs)
+        if "assignment_id" in kwargs and result is None:
+            # Force the observed race without timing sleeps or retrying HTTP errors.
+            missed.wait(timeout=10)
+            if context.lagging:
+                assert winner_finished.wait(timeout=10)
+        return result
+
+    monkeypatch.setattr(
+        domain, "get_guide_operator_version_acknowledgement", competing_lookup
+    )
+    event_ids = [str(uuid4()), str(uuid4())]
+    if shared_event_id:
+        event_ids[1] = event_ids[0]
+
+    def request(index):
+        context.lagging = index == 1
+        start.wait(timeout=10)
+        try:
+            return decision(
+                event, "acknowledge-version", version=2, event_id=event_ids[index]
+            )
+        finally:
+            if index == 0:
+                winner_finished.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(request, (0, 1)))
+    assert [r[0] for r in results] == [200, 200], results
+    assert sorted(r[1]["data"]["replayed"] for r in results) == [False, True]
+    assert len({r[1]["data"]["decisionEventId"] for r in results}) == 1
+    assert rows(identity) == effective_before
+    assert state(identity)["active_version_number"] == 2
+    assert state(identity)["active_version_unread"] == 0
+    with get_db_connection() as conn:
+        acks = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM guide_operator_version_acknowledgements WHERE assignment_id=?",
+                (identity,),
+            )
+        ]
+        outbox = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM guide_operator_outbox WHERE aggregate_id=? AND event_type=?",
+                (identity, "assignment.version.acknowledged.v1"),
+            )
+        ]
+        versions = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM guide_operator_assignment_versions WHERE assignment_id=?",
+                (identity,),
+            )
+        ]
+    assert len(acks) == len(outbox) == 1
+    assert acks[0]["decision_event_id"] == outbox[0]["event_id"] == event_ids[0]
+    assert len(versions) == 2
+    # All pre-existing snapshots/events remain, only the read receipt is new.
+    after = fingerprint()
+    for table in before.keys() - {
+        "guide_operator_assignments",
+        "guide_operator_outbox",
+    }:
+        assert before[table] == after[table]
+    assert after["guide_operator_outbox"][:-1] == before["guide_operator_outbox"]
+    with get_db_connection() as conn:
+        counts = dict(
+            conn.execute(
+                "SELECT event_type,count(*) FROM guide_operator_outbox "
+                "WHERE aggregate_id=? GROUP BY event_type",
+                (identity,),
+            ).fetchall()
+        )
+        assert counts == {
+            "assignment.decision.v1": 1,
+            "assignment.version.applied.ack.v1": 1,
+            "assignment.version.acknowledged.v1": 1,
+        }
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM guide_operator_assignment_decisions WHERE assignment_id=?",
+                (identity,),
+            ).fetchone()[0]
+            == 1
+        )
 
 
 def test_legacy_pending_v2_transition_uses_sparse_detail_and_public_decision():

@@ -2368,35 +2368,8 @@ def acknowledge_ordinary_version(
             replayed=True,
         )
 
-    assignment = _guide_lifecycle_assignment(identity, assignment_id)
-    if assignment["status"] == "cancelled":
-        raise AssignmentNotActionableError(
-            "Cancelled assignments cannot be acknowledged."
-        )
-    if assignment["status"] != "accepted":
-        raise AssignmentNotActionableError(
-            "Only an accepted assignment version can be acknowledged."
-        )
-    if int(assignment["active_version_number"]) != version_number:
-        raise AssignmentConflictError(
-            "Acknowledgement version does not match the active assignment version."
-        )
-    version = get_guide_operator_assignment_version(assignment_id, version_number)
-    if version is None:
-        raise AssignmentNotFoundError("Assignment version was not found.")
-    if version["severity"] == "critical":
-        raise AssignmentNotActionableError(
-            "Critical versions cannot be acknowledged as ordinary reads."
-        )
-    if version["severity"] != "ordinary":
-        raise AssignmentNotActionableError(
-            "Only an ordinary active version can be acknowledged."
-        )
-    if int(assignment.get("active_version_unread") or 0) != 1:
-        raise AssignmentNotActionableError(
-            "Active version has no unread ordinary change to acknowledge."
-        )
-
+    # A concurrent ACK may commit after either fast replay lookup. Validate
+    # mutable state only after BEGIN IMMEDIATE and the replay checks below.
     acknowledged_at_value = acknowledged_at or _utc_now()
 
     def operation(conn):
@@ -2455,6 +2428,7 @@ def acknowledge_ordinary_version(
             SELECT *
             FROM guide_operator_assignments
             WHERE assignment_id = ? AND guide_os_id = ?
+              AND projection_mode IN ('legacy_range', 'explicit_days')
             LIMIT 1
             """,
             (assignment_id, identity),
