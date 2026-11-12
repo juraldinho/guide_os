@@ -1,5 +1,6 @@
 """Local agreed USD history only. No HTTP, capability configuration or payment API."""
 
+import json
 import sqlite3
 from typing import Any, NoReturn
 
@@ -65,6 +66,18 @@ def validate_remuneration(
     return money, total, unknown
 
 
+def remuneration_unchanged(previous: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Compare validated money by stable day identity; list order is not a rate change."""
+    old, new = previous.get("remuneration"), current.get("remuneration")
+    if old is None or new is None:
+        return old is new
+    return {k: v for k, v in old.items() if k != "days"} == {
+        k: v for k, v in new.items() if k != "days"
+    } and {d["tour_day_id"]: (d["amount_usd"], d["source"]) for d in old["days"]} == {
+        d["tour_day_id"]: (d["amount_usd"], d["source"]) for d in new["days"]
+    }
+
+
 def validate_effective(
     conn: sqlite3.Connection,
     assignment: dict[str, Any],
@@ -94,7 +107,8 @@ def validate_effective(
         return
     money, total, unknown = value
     header = conn.execute(
-        "SELECT * FROM guide_operator_remuneration_versions WHERE assignment_id=? AND version_number=?",
+        "SELECT * FROM guide_operator_remuneration_versions WHERE assignment_id=? AND version_number<=? "
+        "ORDER BY version_number DESC LIMIT 1",
         (assignment_id, active),
     ).fetchone()
     if (
@@ -110,6 +124,39 @@ def validate_effective(
         )
     ):
         _fail()
+    # Ordinary versions may advance the package pointer without new agreed accruals.
+    # Prove intervening versions either retained money/dates or were explicitly rejected.
+    agreed_version = header["version_number"]
+    chain = conn.execute(
+        "SELECT version_number,severity,working_package_json FROM guide_operator_assignment_versions "
+        "WHERE assignment_id=? AND version_number>? AND version_number<=? ORDER BY version_number",
+        (assignment_id, agreed_version, active),
+    ).fetchall()
+    if [r["version_number"] for r in chain] != list(
+        range(agreed_version + 1, active + 1)
+    ):
+        _fail()
+    for version in chain:
+        if version["severity"] == "critical" and version["version_number"] < active:
+            rejection = conn.execute(
+                "SELECT 1 FROM guide_operator_critical_version_decisions WHERE assignment_id=? "
+                "AND guide_os_id=? AND version_number=? AND decision_type='reject_critical'",
+                (assignment_id, assignment["guide_os_id"], version["version_number"]),
+            ).fetchone()
+            if rejection is not None:
+                continue  # Proposed rejected money never became effective.
+        try:
+            retained = json.loads(version["working_package_json"])
+            retained_scope = [(d["tour_day_id"], d["date"]) for d in retained["days"]]
+            validate_remuneration(retained, retained_scope)
+            if (
+                version["severity"] != "ordinary"
+                or set(retained_scope) != set(scope)
+                or not remuneration_unchanged(retained, package)
+            ):
+                _fail()
+        except (ValueError, TypeError, KeyError):
+            _fail()
     expected = {r["tour_day_id"]: (r["amount_usd"], r["source"]) for r in money["days"]}
     if len(rows) != len(scope) or {r["tour_day_id"] for r in rows} != set(expected):
         _fail()
@@ -120,7 +167,7 @@ def validate_effective(
                 row[k] != assignment[k]
                 for k in ("company_id", "guide_os_id", "operator_tour_id")
             )
-            or row["effective_version_number"] != active
+            or row["effective_version_number"] != agreed_version
             or row["calendar_date"] != dates[row["tour_day_id"]]
             or (row["amount_usd"], row["source"]) != expected[row["tour_day_id"]]
         ):

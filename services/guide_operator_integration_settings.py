@@ -41,6 +41,19 @@ class GuideOperatorIntegrationSettings:
     host: str = "127.0.0.1"
     port: int = 8084
     assignment_explicit_days_v2_receive_enabled: bool = False
+    assignment_remuneration_v1_receive_enabled: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.assignment_remuneration_v1_receive_enabled) is not bool or (
+            self.assignment_remuneration_v1_receive_enabled
+            and (
+                self.enabled is not True
+                or self.assignment_explicit_days_v2_receive_enabled is not True
+            )
+        ):
+            raise GuideOperatorIntegrationConfigurationError(
+                "Money reception requires explicit-day v2 integration support"
+            )
 
     @classmethod
     def disabled(cls) -> GuideOperatorIntegrationSettings:
@@ -90,9 +103,16 @@ class GuideOperatorIntegrationSettings:
                 "false",
             )
         )
+        receive_money = _as_bool(
+            source.get(
+                "GUIDE_OS_GUIDE_OPERATOR_ASSIGNMENT_REMUNERATION_V1_RECEIVE_ENABLED",
+                "false",
+            )
+        )
         return cls(
             enabled=True,
             host=host,
             port=port,
             assignment_explicit_days_v2_receive_enabled=receive_v2,
+            assignment_remuneration_v1_receive_enabled=receive_money,
         )

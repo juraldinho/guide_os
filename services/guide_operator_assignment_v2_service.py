@@ -14,6 +14,10 @@ from services.guide_operator_assignment_v2_contract import (
 from services.guide_operator_notification_outbox import (
     insert_guide_operator_guide_notification,
 )
+from services.guide_operator_remuneration_service import (
+    remuneration_unchanged,
+    validate_effective,
+)
 
 
 class AssignmentV2ReceiveDisabled(domain.AssignmentNotActionableError):
@@ -73,9 +77,13 @@ def _connection(conn, company_id, guide_os_id, connection_id):
         )
 
 
-def _effective_set(conn, assignment, package, user_id):
+def _effective_set(conn, assignment, package, user_id, *, money_receive_enabled=False):
     """Intake cannot repair malformed or stray effective calendar state."""
-    scope = domain._explicit_scope(assignment, package)
+    scope = domain._explicit_scope(
+        assignment, package, local_money_enabled=money_receive_enabled
+    )
+    if money_receive_enabled:
+        validate_effective(conn, assignment, package, scope)
     links = domain._daily_links(conn, assignment["assignment_id"])
     ids = {
         r[0]
@@ -108,6 +116,8 @@ def _effective_set(conn, assignment, package, user_id):
             or row["start_date"] != link["calendar_date"]
             or row["end_date"] != link["calendar_date"]
             or link["active_version_number"] != assignment["active_version_number"]
+            or money_receive_enabled
+            and (row["income"] is not None or row["payment_status"] != "unpaid")
         ):
             raise domain.AssignmentValidationError("Inconsistent effective daily row.")
     return scope
@@ -116,6 +126,10 @@ def _effective_set(conn, assignment, package, user_id):
 def _ordinary_safe(assignment, previous, package):
     # The sender's severity is not authority to change obligations. Reuse the
     # established envelope classifier, plus stable IDs and conservative routes.
+    if not remuneration_unchanged(previous, package):
+        raise domain.AssignmentValidationError(
+            "Remuneration changes require critical confirmation."
+        )
     if domain._ordinary_occupancy_violations(
         assignment=assignment, previous_package=previous, next_package=package
     ):
@@ -152,7 +166,9 @@ def _ordinary_safe(assignment, previous, package):
             )
 
 
-def receive_assignment_event_v2(envelope, *, assignment_id, receive_enabled=False):
+def receive_assignment_event_v2(
+    envelope, *, assignment_id, receive_enabled=False, money_receive_enabled=False
+):
     """Local adapter; only a future authenticated route may supply parsed wire data.
 
     Capability is explicit and default-off. Existing guide decisions remain usable
@@ -161,12 +177,16 @@ def receive_assignment_event_v2(envelope, *, assignment_id, receive_enabled=Fals
     """
     if receive_enabled is not True:
         raise AssignmentV2ReceiveDisabled("Explicit-day intake capability is disabled.")
+    if type(money_receive_enabled) is not bool:
+        raise AssignmentV2ReceiveDisabled("Invalid money receive capability.")
     # Detach caller-owned dictionaries before validation and the transaction.
     try:
         event = json.loads(json.dumps(envelope, allow_nan=False))
     except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
         raise domain.AssignmentValidationError("Invalid v2 JSON.") from exc
-    validate_event(event, assignment_id=assignment_id)
+    validate_event(
+        event, assignment_id=assignment_id, remuneration_enabled=money_receive_enabled
+    )
     payload = event["payload"]
     package = payload["working_package"]
     offer = event["event_type"] == OFFER
@@ -276,13 +296,32 @@ def receive_assignment_event_v2(envelope, *, assignment_id, receive_enabled=Fals
             )
             severity = payload["severity"]
             if assignment["projection_mode"] == "explicit_days":
-                validate_package(previous)
-                domain._explicit_scope(assignment, package)
-                _effective_set(conn, assignment, previous, user["user_id"])
+                validate_package(previous, remuneration_enabled=money_receive_enabled)
+                domain._explicit_scope(
+                    assignment, package, local_money_enabled=money_receive_enabled
+                )
+                _effective_set(
+                    conn,
+                    assignment,
+                    previous,
+                    user["user_id"],
+                    money_receive_enabled=money_receive_enabled,
+                )
+                if (
+                    previous["remuneration"] is not None
+                    and package["remuneration"] is None
+                ):
+                    raise domain.AssignmentValidationError(
+                        "Agreed remuneration cannot be stripped."
+                    )
             elif (
                 assignment["projection_mode"] == "legacy_range"
                 and severity == "critical"
             ):
+                if package["remuneration"] is not None:
+                    raise domain.AssignmentValidationError(
+                        "Monetary legacy transition remains disabled."
+                    )
                 domain._require_legacy_package(previous)
                 tour_id = previous.get("tour", {}).get("id")
                 uuid(tour_id, "legacy immutable tour identity")
@@ -306,7 +345,9 @@ def receive_assignment_event_v2(envelope, *, assignment_id, receive_enabled=Fals
                 )
             if severity == "ordinary":
                 _ordinary_safe(assignment, previous, package)
-                scope = domain._explicit_scope(assignment, package)
+                scope = domain._explicit_scope(
+                    assignment, package, local_money_enabled=money_receive_enabled
+                )
                 # Occupancy is unchanged and its integrity was checked above.
                 domain._replace_daily_projections(
                     conn,

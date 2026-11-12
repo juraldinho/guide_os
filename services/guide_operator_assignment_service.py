@@ -2208,7 +2208,7 @@ def build_assignment_detail_for_guide(
     elif assignment["projection_mode"] == "explicit_days":
         with get_db_connection() as conn:
             conflicts = _daily_conflicts(
-                conn, assignment, _explicit_scope(assignment, active_payload["working_package"]),
+                conn, assignment, _stored_explicit_scope(conn, assignment, active_payload["working_package"], active_number),
                 _require_user_id(guide_os_id),
             )
     else:
@@ -2260,7 +2260,7 @@ def _pending_critical_version_for_detail(
     if assignment["status"] == "accepted" and assignment["projection_mode"] == "explicit_days":
         with get_db_connection() as conn:
             conflict_dates = _daily_conflicts(
-                conn, assignment, _explicit_scope(assignment, pending_payload["working_package"]),
+                conn, assignment, _stored_explicit_scope(conn, assignment, pending_payload["working_package"], pending_number),
                 _require_user_id(guide_os_id),
             )
     elif (
@@ -3465,6 +3465,50 @@ def _explicit_scope(assignment: dict, package: dict, *, local_money_enabled: boo
     return sorted(scope, key=lambda item: (item[1], item[0]))
 
 
+
+def _admitted_money(conn, assignment: dict, version_number: int) -> bool:
+    """Persisted v2 admission outlives receive flags; manual/legacy snapshots do not.
+
+    Intake alone owns these receipt rows. Do not infer consent or eligibility from
+    a money object, current configuration, or an unrelated assignment's receipt.
+    """
+    version = conn.execute(
+        "SELECT * FROM guide_operator_assignment_versions WHERE assignment_id=? AND version_number=?",
+        (assignment["assignment_id"], version_number),
+    ).fetchone()
+    if version is None:
+        return False
+    package = _load_working_package_json(version["working_package_json"])
+    if package.get("remuneration") is None:
+        return False
+    if version_number == 1:
+        receipt = conn.execute(
+            "SELECT 1 FROM guide_operator_offer_inbox WHERE event_id=? AND assignment_id=? "
+            "AND guide_os_id=? AND result_status='applied'",
+            (version["source_event_id"], assignment["assignment_id"], assignment["guide_os_id"]),
+        ).fetchone()
+        valid_severity = version["severity"] == "initial"
+    else:
+        receipt = conn.execute(
+            "SELECT 1 FROM guide_operator_version_inbox WHERE event_id=? AND assignment_id=? "
+            "AND guide_os_id=? AND version_number=? AND result_status='applied'",
+            (version["source_event_id"], assignment["assignment_id"], assignment["guide_os_id"], version_number),
+        ).fetchone()
+        valid_severity = version["severity"] in {"ordinary", "critical"}
+    if receipt is None or not valid_severity:
+        return False
+    from services.guide_operator_assignment_v2_contract import validate_package
+
+    validate_package(package, remuneration_enabled=True)
+    _explicit_scope(assignment, package, local_money_enabled=True)
+    return True
+
+
+def _stored_explicit_scope(conn, assignment: dict, package: dict, version_number: int):
+    return _explicit_scope(
+        assignment, package, local_money_enabled=_admitted_money(conn, assignment, version_number)
+    )
+
 def _daily_links(conn, assignment_id: str) -> list[dict]:
     return [
         dict(row)
@@ -3615,7 +3659,8 @@ def _apply_explicit_projection_decision_local(
     Prepared immutable offer/pending snapshots must already exist locally.
     Legacy-to-explicit confirmation requires independently validated v2 intake.
     Decisions, projection set and held outbox share BEGIN IMMEDIATE and rollback.
-    Stage 5A.1 money opt-in is local only: no public/wire caller may enable it.
+    New intake flags never revoke lifecycle access to validated stored v2 receipts.
+    The separate local fixture opt-in cannot be supplied by a public/wire caller.
     """
     if local_money_enabled is not False and (
         local_money_enabled is not True or public_replay or wire_cancellation
@@ -3674,8 +3719,13 @@ def _apply_explicit_projection_decision_local(
             raise AssignmentValidationError(
                 "Local daily operation requires an explicit assignment."
             )
-        # Public/wire entry points never opt into local money, including replay.
-        if local_money_enabled is not True:
+        money_supported = local_money_enabled is True
+        if not money_supported:
+            # Check both operands: no unrelated/invalid target can borrow active admission.
+            target_admitted = _admitted_money(conn, assignment, version_number)
+            active_admitted = _admitted_money(conn, assignment, assignment["active_version_number"])
+            money_supported = target_admitted or active_admitted
+        if not money_supported:
             if conn.execute(
                 "SELECT 1 FROM guide_operator_remuneration_versions WHERE assignment_id=?",
                 (assignment_id,),
@@ -3689,6 +3739,14 @@ def _apply_explicit_projection_decision_local(
                 ).fetchone()
                 if snapshot and _load_working_package_json(snapshot["working_package_json"]).get("remuneration") is not None:
                     raise AssignmentValidationError("Agreed remuneration capability is disabled.")
+        if money_supported and local_money_enabled is not True:
+            for number in {version_number, assignment["active_version_number"]}:
+                target = conn.execute(
+                    "SELECT working_package_json FROM guide_operator_assignment_versions "
+                    "WHERE assignment_id=? AND version_number=?", (assignment_id, number),
+                ).fetchone()
+                if target and _load_working_package_json(target["working_package_json"]).get("remuneration") is not None and not _admitted_money(conn, assignment, number):
+                    raise AssignmentValidationError("Missing validated monetary intake receipt.")
         prior = conn.execute(
             "SELECT * FROM guide_operator_daily_operation_inbox WHERE event_id=?", (event_id,)
         ).fetchone()
@@ -3815,8 +3873,8 @@ def _apply_explicit_projection_decision_local(
             if active is None:
                 raise AssignmentValidationError("Active snapshot is missing.")
             active_package = _load_working_package_json(active["working_package_json"])
-            expected = _explicit_scope(assignment, active_package, local_money_enabled=local_money_enabled)
-            if local_money_enabled is True:
+            expected = _explicit_scope(assignment, active_package, local_money_enabled=money_supported)
+            if money_supported:
                 from services.guide_operator_remuneration_service import (
                     validate_effective,
                 )
@@ -3881,7 +3939,7 @@ def _apply_explicit_projection_decision_local(
                 "version_number,payload_hash,received_at,result_status) VALUES (?,?,?,?,?,?,'applied')",
                 (event_id, assignment_id, identity, version_number, request_hash, recorded_at),
             )
-            if local_money_enabled is True:
+            if money_supported:
                 from services.guide_operator_remuneration_service import close_cancelled
 
                 close_cancelled(conn, assignment_id, occurred_at)
@@ -3916,7 +3974,7 @@ def _apply_explicit_projection_decision_local(
                         **assignment, "projection_mode": "explicit_days",
                         "projection_tour_id": None, "operator_tour_id": package["tour"]["id"],
                     }
-                scope = _explicit_scope(assignment, package, local_money_enabled=local_money_enabled)
+                scope = _explicit_scope(assignment, package, local_money_enabled=money_supported)
                 conflicts = _daily_conflicts(
                     conn, assignment, scope, user_id,
                     exclude_projection_ids={legacy_id} if transitioning else None,
@@ -3935,7 +3993,7 @@ def _apply_explicit_projection_decision_local(
                 _replace_daily_projections(
                     conn, assignment, package, version_number, user_id, scope
                 )
-                if local_money_enabled is True:
+                if money_supported:
                     from services.guide_operator_remuneration_service import (
                         apply_agreement,
                     )
@@ -4157,7 +4215,7 @@ def _guard_explicit_offered_terminal(conn, assignment):
     ).fetchone()
     if active is None:
         raise AssignmentValidationError("Missing explicit offer snapshot.")
-    _explicit_scope(assignment, _load_working_package_json(active["working_package_json"]))
+    _stored_explicit_scope(conn, assignment, _load_working_package_json(active["working_package_json"]), 1)
     if _daily_links(conn, assignment["assignment_id"]) or conn.execute(
         "SELECT 1 FROM tours WHERE source=? AND note=?",
         (SOURCE_GUIDE_OPERATOR, f"go_assignment:{assignment['assignment_id']}"),

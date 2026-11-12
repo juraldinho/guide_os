@@ -364,6 +364,10 @@ def create_guide_operator_integration_app(
         and resolved_runtime.assignment_explicit_days_v2_receive_enabled is True
     )
 
+    receive_money = (
+        receive_v2 and resolved_runtime.assignment_remuneration_v1_receive_enabled is True
+    )
+
     app["go_integration_auth_settings"] = resolved_auth
     app["go_integration_clock"] = clock
     app["go_integration_random_bytes"] = random_bytes
@@ -587,7 +591,8 @@ def create_guide_operator_integration_app(
             return error_response("invalid_request", _MSG_INVALID, rid, 400)
         try:
             result = receive_assignment_event_v2(
-                envelope, assignment_id=assignment_id, receive_enabled=receive_v2
+                envelope, assignment_id=assignment_id, receive_enabled=receive_v2,
+                money_receive_enabled=receive_money,
             )
         except AssignmentForbiddenError:
             return error_response("forbidden", _MSG_VALIDATION, rid, 403)
