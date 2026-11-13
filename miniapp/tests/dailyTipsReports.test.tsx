@@ -17,8 +17,8 @@ it('includes tips-only dates for all-time and retains tips with tour filters', a
   const summary = await screen.findByTestId('tour-reports-summary');
   await waitFor(() => expect(within(summary).getByText('$37')).toBeInTheDocument());
   expect(get).toHaveBeenCalledWith(expect.objectContaining({ from: '0001-01-01', to: '9999-12-31' }));
-  expect(within(summary).getByText('Доход от туров')).toBeInTheDocument();
-  expect(within(summary).getByText('Общий доход')).toBeInTheDocument();
+  expect(within(summary).getByText('Договорённый доход')).toBeInTheDocument();
+  expect(within(summary).getByText('Договорённый доход + чаевые')).toBeInTheDocument();
   expect(screen.getByText(/Фильтры применяются к турам/)).toBeInTheDocument();
   expect(getIncomeReportRange('month', 1, 2024, [])).toEqual({ from: '2024-02-01', to: '2024-02-29' });
   expect(getIncomeReportRange('year', 1, 2024, [])).toEqual({ from: '2024-01-01', to: '2024-12-31' });

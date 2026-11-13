@@ -290,3 +290,132 @@ def test_two_guides_each_see_only_their_own_agreed_amounts():
         headers=_auth_headers(USER),
     ).status
     assert status in (403, 404)
+
+
+# ---- Integration regression tests (periods, filters, versions, entry route) ----
+
+
+def dated_offer(dates, *, tour=("2026-10-01", "2026-12-31")):
+    """Offer whose explicit selected days are exactly ``dates`` (sorted ISO strings)."""
+    event = seed()
+    package = event["payload"]["working_package"]
+    template = package["days"][0]
+    package["days"] = [
+        {**template, "tour_day_id": str(uuid4()), "date": value} for value in dates
+    ]
+    package["tour"]["start_date"], package["tour"]["end_date"] = tour
+    for holder in (package["assignment"], event["payload"]):
+        holder["start_date"], holder["end_date"] = dates[0], dates[-1]
+    return event
+
+
+def accept_dated(dates, amounts):
+    event = priced(dated_offer(dates), amounts=amounts)
+    receive(event)
+    decide(event)
+    return event
+
+
+def period(from_date, to_date, **filters):
+    return get_reports_summary(USER, from_date, to_date, filters or None)
+
+
+def test_period_boundaries_count_only_days_inside_and_never_twice():
+    accept_dated(["2026-10-31", "2026-11-30", "2026-12-01"], (5, 20, 30))
+    assert period("2026-11-01", "2026-11-30")["operator_agreed_income"] == 20
+    assert period("2026-12-01", "2026-12-31")["operator_agreed_income"] == 30
+    assert period("2026-10-01", "2026-10-31")["operator_agreed_income"] == 5
+    # Adjacent periods add up to the wider period exactly once.
+    assert period("2026-11-30", "2026-12-01")["operator_agreed_income"] == 50
+    assert period("2026-10-01", "2026-12-31")["operator_agreed_income"] == 55
+    assert period("2026-11-01", "2026-11-29")["operator_agreed_income"] == 0
+    # Assignment starting before and ending after the period contributes only inside days.
+    assert period("2026-11-02", "2026-11-29")["work_days"] == 0
+
+
+def test_filters_use_the_calendar_row_so_operator_money_follows_visible_rows():
+    accept_dated(["2026-11-10", "2026-11-12"], (100, 50))
+    entry = operator_entries()[0]
+    assert entry["status"] == "confirmed"
+    company = entry["company"]
+    assert period(FROM, TO, status="confirmed")["operator_agreed_income"] == 150
+    assert period(FROM, TO, status="reserved")["operator_agreed_income"] == 0
+    assert period(FROM, TO, company=company)["operator_agreed_income"] == 150
+    assert period(FROM, TO, company="no-such-company")["operator_agreed_income"] == 0
+    loc = entry["location"] or ""
+    if loc:
+        assert period(FROM, TO, location=loc)["operator_agreed_income"] == 150
+    assert period(FROM, TO, location="no-such-place")["operator_agreed_income"] == 0
+    # Documented scope: paid/unpaid filters never include operator days.
+    assert period(FROM, TO, payment="paid")["operator_agreed_income"] == 0
+    assert period(FROM, TO, payment="unpaid")["operator_agreed_income"] == 0
+
+
+def three_day_event():
+    return accept_dated(["2026-11-10", "2026-11-11", "2026-11-12"], (100, 80, 60))
+
+
+def critical_without_last_day(event, number):
+    proposal = published(event, number=number, severity="critical")
+    package = proposal["payload"]["working_package"]
+    package["days"] = package["days"][:2]
+    package["assignment"]["end_date"] = package["days"][-1]["date"]
+    proposal["payload"]["working_package"] = package
+    return priced(proposal, amounts=(100, 80))
+
+
+def test_critical_version_removing_a_day_keeps_old_days_until_confirmed():
+    event = three_day_event()
+    assert period("2026-11-01", "2026-11-30")["operator_agreed_income"] == 240
+    receive(critical_without_last_day(event, 2))
+    pending = period("2026-11-01", "2026-11-30")
+    assert pending["operator_agreed_income"] == 240 and pending["work_days"] == 3
+    assert {r["calendar_date"] for r in list_effective_remuneration(USER)} == {
+        "2026-11-10", "2026-11-11", "2026-11-12",
+    }
+    decide(event, "confirm_critical", 2)
+    confirmed = period("2026-11-01", "2026-11-30")
+    assert confirmed["operator_agreed_income"] == 180 and confirmed["work_days"] == 2
+    assert {r["calendar_date"] for r in list_effective_remuneration(USER)} == {
+        "2026-11-10", "2026-11-11",
+    }
+    assert sorted(e["start_date"] for e in operator_entries()) == ["2026-11-10", "2026-11-11"]
+
+
+def test_rejected_critical_version_that_removes_a_day_preserves_agreement():
+    event = three_day_event()
+    receive(critical_without_last_day(event, 2))
+    decide(event, "reject_critical", 2)
+    summary = period("2026-11-01", "2026-11-30")
+    assert summary["operator_agreed_income"] == 240 and summary["work_days"] == 3
+    assert {r["effective_version_number"] for r in list_effective_remuneration(USER)} == {1}
+
+
+def entry_http(user, entry_id):
+    response = api_request("GET", f"/app/v1/entries/{entry_id}", headers=_auth_headers(user))
+    return response.status, response_json(response)
+
+
+def test_get_entry_route_returns_agreed_remuneration_and_isolates_guides():
+    accept_dated(["2026-11-10", "2026-11-12"], (None, 0))
+    personal_id = personal(income=40)["id"]
+    by_date = {e["start_date"]: e for e in operator_entries()}
+    status, body = entry_http(USER, by_date["2026-11-10"]["id"])
+    assert status == 200
+    data = body["data"]
+    entry = data.get("entry", data)
+    assert entry["guideOperatorAssignmentId"] == by_date["2026-11-10"]["guide_operator_assignment_id"]
+    assert entry["guideOperatorAgreedRemuneration"]["amountUsd"] is None
+    status, body = entry_http(USER, by_date["2026-11-12"]["id"])
+    data = body["data"]
+    assert data.get("entry", data)["guideOperatorAgreedRemuneration"]["amountUsd"] == 0
+    # Legacy/personal entry keeps its previous shape.
+    status, body = entry_http(USER, personal_id)
+    data = body["data"]
+    legacy = data.get("entry", data)
+    assert status == 200 and "guideOperatorAgreedRemuneration" not in legacy
+    assert legacy["income"] == 40
+    # Another guide cannot read the private remuneration.
+    register_user(502)
+    status, body = entry_http(502, by_date["2026-11-10"]["id"])
+    assert status in (403, 404) and "guideOperatorAgreedRemuneration" not in str(body)

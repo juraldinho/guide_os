@@ -6,6 +6,8 @@ import { __resetMockStore } from '@/api/mock/store';
 import { ToastProvider } from '@/components/ui/Toast';
 import { CalendarProvider, useCalendar } from '@/features/calendar/CalendarContext';
 import { DayDetail } from '@/features/calendar/components/DayDetail';
+import { guideOsClient } from '@/api/createClient';
+import { ReportsPage } from '@/features/reports/ReportsPage';
 import { calcSummary } from '@/features/reports/lib/summary';
 import { t } from '@/i18n/strings';
 
@@ -81,5 +83,25 @@ describe('agreed remuneration in day detail', () => {
     expect((await open(0)).textContent).toBe(`${t.guideOperatorAgreedLabel}: $0`);
     cleanup();
     expect((await open(null)).textContent).toBe(t.guideOperatorAgreedUnspecified);
+  });
+});
+
+describe('income report terminology', () => {
+  afterEach(() => cleanup());
+
+  it('labels agreed income, shows the operator share and never calls it received', async () => {
+    vi.spyOn(guideOsClient, 'getReportsSummary').mockResolvedValue({
+      tourCount: 2, workDays: 3, income: 250, personalIncome: 0, operatorAgreedIncome: 250,
+      operatorUnspecifiedDays: 1, incomeComplete: false, paidTours: 0, unpaidTours: 0,
+      tips: 20, totalEarnings: 270, period: { from: '2026-11-01', to: '2026-11-30' },
+    });
+    render(<ToastProvider><CalendarProvider><ReportsPage /></CalendarProvider></ToastProvider>);
+    await waitFor(() => screen.getByTestId('operator-agreed-income'));
+    expect(screen.getByText('Договорённый доход')).toBeTruthy();
+    expect(screen.getByText('Договорённый доход + чаевые')).toBeTruthy();
+    expect(screen.getByText('В том числе согласовано с оператором: $250')).toBeTruthy();
+    expect(screen.getByText('Сумма не указана за дней: 1')).toBeTruthy();
+    expect(screen.getByText('$250+')).toBeTruthy();
+    expect(screen.queryByText(/не получено автоматически/)).toBeNull();
   });
 });

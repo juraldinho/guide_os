@@ -161,9 +161,9 @@ describe('ReportsPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Туров')).toBeInTheDocument();
       expect(screen.getByText('Рабочих дней')).toBeInTheDocument();
-      expect(screen.getByText('Доход от туров')).toBeInTheDocument();
+      expect(screen.getByText('Договорённый доход')).toBeInTheDocument();
       expect(screen.getByText('Чаевые')).toBeInTheDocument();
-      expect(screen.getByText('Общий доход')).toBeInTheDocument();
+      expect(screen.getByText('Договорённый доход + чаевые')).toBeInTheDocument();
       expect(screen.getByText('Оплаченных туров')).toBeInTheDocument();
       expect(screen.getByText('Неоплаченных туров')).toBeInTheDocument();
     });
