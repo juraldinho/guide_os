@@ -82,6 +82,35 @@ function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+/** Offered daily remuneration exactly as sent (assignment.remuneration.v1); null when absent or malformed. */
+interface OfferedRemuneration {
+  byDay: Map<string, number | null>;
+  knownTotal: number;
+  unknownCount: number;
+  defaultDailyUsd: number | null;
+}
+function offeredRemuneration(pkg: Record<string, unknown>): OfferedRemuneration | null {
+  const money = asRecord(pkg.remuneration);
+  if (!money || money.schema_version !== 'assignment.remuneration.v1' || money.currency !== 'USD') return null;
+  const rows = asArray(money.days);
+  const byDay = new Map<string, number | null>();
+  let knownTotal = 0;
+  let unknownCount = 0;
+  for (const raw of rows) {
+    const row = asRecord(raw);
+    const id = row ? asString(row.tour_day_id) : null;
+    const amount = row?.amount_usd;
+    if (!row || !id || !(amount === null || (typeof amount === 'number' && Number.isFinite(amount)))) return null;
+    byDay.set(id, amount);
+    if (amount === null) unknownCount += 1;
+    else knownTotal += amount;
+  }
+  if (byDay.size === 0) return null;
+  const rate = money.default_daily_usd;
+  return { byDay, knownTotal, unknownCount, defaultDailyUsd: typeof rate === 'number' ? rate : null };
+}
+const formatUsd = (value: number) => `${value.toLocaleString('ru-RU')} USD`;
+
 function formatDateRange(start: string, end: string): string {
   return start === end ? start : `${start} — ${end}`;
 }
@@ -508,6 +537,7 @@ function WorkingPackageSections({
   const days = asArray(pkg.days);
   const drivers = asArray(pkg.drivers);
   const explicit = pkg.schema_version === 'assignment.working_package.v2';
+  const money = explicit ? offeredRemuneration(pkg) : null;
   const dayRecords = days.map(asRecord);
   const workingDates = dayRecords.map((day) => asString(day?.date)).filter(Boolean).join(', ');
   const scopedDates = (value: unknown) => asArray(value).map((id) => {
@@ -579,6 +609,14 @@ function WorkingPackageSections({
             asString(scope?.end_date) ?? detail.assignment.endDate,
           )}
         />
+        {money ? (
+          <DetailRow
+            label={t.guideOperatorFieldRemuneration}
+            value={`${t.guideOperatorRemunerationKnownTotal}: ${formatUsd(money.knownTotal)}${
+              money.unknownCount > 0 ? `. ${t.guideOperatorRemunerationUnknownDays(money.unknownCount)}` : ''
+            }`}
+          />
+        ) : null}
         {formatCancellationDate(detail.assignment.cancelledAt) ? (
           <DetailRow
             label={t.guideOperatorFieldCancelledAt}
@@ -655,6 +693,14 @@ function WorkingPackageSections({
                     {date}
                     {asString(day.title) ? ` · ${asString(day.title)}` : ''}
                   </strong>
+                  {money && asString(day.tour_day_id) && money.byDay.has(asString(day.tour_day_id)!) ? (
+                    <p className="guide-operator-wrap" data-testid="go-day-remuneration">
+                      {t.guideOperatorRemunerationPerDay}:{' '}
+                      {money.byDay.get(asString(day.tour_day_id)!) === null
+                        ? t.guideOperatorRemunerationUnknown
+                        : formatUsd(money.byDay.get(asString(day.tour_day_id)!) as number)}
+                    </p>
+                  ) : null}
                   {asString(day.city_or_route) || asString(day.cityOrRoute) ? (
                     <p className="text-muted guide-operator-wrap">
                       {asString(day.city_or_route) || asString(day.cityOrRoute)}
@@ -1159,10 +1205,7 @@ export function GuideOperatorPage() {
   const viewingVersion =
     detail?.versions.find((row) => row.versionNumber === viewingVersionNumber) ?? null;
   const viewingPackage = viewingVersion?.workingPackage ?? detail?.workingPackage ?? {};
-  const readOnlyExplicit = detail?.workingPackage.schema_version === 'assignment.working_package.v2' ||
-    detail?.pendingCriticalVersion?.workingPackage.schema_version === 'assignment.working_package.v2';
   const canAcknowledge =
-    !readOnlyExplicit &&
     Boolean(detail) &&
     detail!.assignment.status === 'accepted' &&
     viewingVersionNumber === detail!.activeVersion.versionNumber &&
@@ -1170,7 +1213,6 @@ export function GuideOperatorPage() {
     detail!.activeVersion.severity === 'ordinary' &&
     !detail!.pendingCriticalVersion;
   const canDecideCritical =
-    !readOnlyExplicit &&
     Boolean(detail) &&
     detail!.assignment.status === 'accepted' &&
     detail!.pendingCriticalVersion !== null &&
@@ -1587,7 +1629,7 @@ export function GuideOperatorPage() {
                   </button>
                 </div>
               ) : null}
-              {detail.assignment.status === 'offered' && !readOnlyExplicit ? (
+              {detail.assignment.status === 'offered' ? (
                 confirmKind === null ? (
                   <div className="guide-operator-actions">
                     <button
@@ -1625,6 +1667,13 @@ export function GuideOperatorPage() {
                         ? t.guideOperatorConfirmAcceptBody
                         : t.guideOperatorConfirmDeclineBody}
                     </p>
+                    {confirmKind === 'accept' && detail.workingPackage.schema_version === 'assignment.working_package.v2' ? (
+                      <p className="text-muted" data-testid="go-accept-conditions">
+                        {offeredRemuneration(detail.workingPackage)
+                          ? t.guideOperatorConfirmAcceptConditionsMoney
+                          : t.guideOperatorConfirmAcceptConditions}
+                      </p>
+                    ) : null}
                     <button
                       type="button"
                       className={`btn btn-block ${

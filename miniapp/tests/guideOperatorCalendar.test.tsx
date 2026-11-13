@@ -440,8 +440,9 @@ describe('Explicit-day read-only calendar and package', () => {
     expect(screen.getByText('Активный день 2026-09-17')).toBeTruthy();
     expect(screen.queryByText('Предложенный день')).toBeNull();
     expect(screen.getByTestId('go-critical-pending')).toBeTruthy();
-    expect(screen.queryByTestId('go-confirm-critical')).toBeNull();
-    expect(screen.queryByTestId('go-reject-critical')).toBeNull();
+    // Explicit-day assignments use the same critical-version decisions as legacy ones.
+    expect(screen.getByTestId('go-confirm-critical')).toBeTruthy();
+    expect(screen.getByTestId('go-reject-critical')).toBeTruthy();
     expect(screen.queryByTestId('go-acknowledge')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }));
     await screen.findByTestId('virtuoso-mock');
