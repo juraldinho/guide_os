@@ -186,8 +186,17 @@ export function ReportsPage() {
         </div>
         <div className="summary-item">
           <div className="label">Доход от туров</div>
-          <div className="value">${summary.income}</div>
+          <div className="value">${summary.income}{summary.incomeComplete === false ? '+' : ''}</div>
         </div>
+        {summary.operatorAgreedIncome || summary.operatorUnspecifiedDays ? (
+          <div className="summary-item" data-testid="operator-agreed-income">
+            <div className="label">Согласовано с оператором (не получено автоматически)</div>
+            <div className="value">${summary.operatorAgreedIncome ?? 0}</div>
+            {summary.operatorUnspecifiedDays ? (
+              <div className="label">Сумма не указана за дней: {summary.operatorUnspecifiedDays}</div>
+            ) : null}
+          </div>
+        ) : null}
         <div className="summary-item">
           <div className="label">{t.metricPaidTours}</div>
           <div className="value">{summary.paidTours}</div>

@@ -42,6 +42,9 @@ def get_reports_summary(
 
     tour_count = 0
     income = 0
+    operator_agreed_income = 0
+    operator_unspecified_days = 0
+    counted_operator_days: set[tuple[str, str]] = set()
     paid_tours = 0
     unpaid_tours = 0
     work_days_set: set[str] = set()
@@ -71,7 +74,21 @@ def get_reports_summary(
 
         tour_count += 1
         work_days_set.update(overlap)
-        if not operator_managed:
+        if operator_managed:
+            money = entry.get("guide_operator_remuneration")
+            day_key = (
+                entry.get("guide_operator_assignment_id"),
+                entry.get("guide_operator_tour_day_id"),
+            )
+            # Agreed money counts once per assignment working day; NULL stays
+            # "unspecified" and is never summed as zero.
+            if money is not None and day_key not in counted_operator_days:
+                counted_operator_days.add(day_key)
+                if money["amount_usd"] is None:
+                    operator_unspecified_days += 1
+                else:
+                    operator_agreed_income += money["amount_usd"]
+        else:
             income += (entry.get("income") or 0) * len(overlap)
             if entry.get("payment") == PAYMENT_PAID:
                 paid_tours += 1
@@ -79,10 +96,16 @@ def get_reports_summary(
                 unpaid_tours += 1
 
     tips = sum(row["amount"] for row in get_daily_tips(user_id, from_date, to_date))
+    personal_income = income
+    income = personal_income + operator_agreed_income
     return {
         "tour_count": tour_count,
         "work_days": len(work_days_set),
         "income": income,
+        "personal_income": personal_income,
+        "operator_agreed_income": operator_agreed_income,
+        "operator_unspecified_days": operator_unspecified_days,
+        "income_complete": operator_unspecified_days == 0,
         "tips": tips,
         "total_earnings": income + tips,
         "paid_tours": paid_tours,

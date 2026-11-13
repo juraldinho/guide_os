@@ -43,6 +43,8 @@ export const t = {
   guideOperatorCancelledBanner: 'Тур отменён оператором',
   guideOperatorFieldCancelledAt: 'Дата отмены',
   assignedViaGuideOperator: 'Назначено через Guide Operator',
+  guideOperatorAgreedLabel: 'Согласовано',
+  guideOperatorAgreedUnspecified: 'Сумма не указана',
   guideOperatorOpenFromCalendar: 'Открыть назначение',
   guideOperatorBackToCalendar: 'Назад в календарь',
   guideOperatorLoadError: 'Не удалось загрузить назначения Guide Operator',

@@ -519,10 +519,23 @@ def _merge_group_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def list_entries(user_id: int, from_date: str, to_date: str) -> list[dict[str, Any]]:
     rows = get_tours_in_range(user_id, from_date, to_date)
-    return [
-        _attach_guide_operator_meta(entry)
-        for entry in collapse_rows_to_entries([dict(row) for row in rows])
-    ]
+    return _with_agreed_remuneration(
+        user_id,
+        [
+            _attach_guide_operator_meta(entry)
+            for entry in collapse_rows_to_entries([dict(row) for row in rows])
+        ],
+    )
+
+
+def _with_agreed_remuneration(
+    user_id: int, entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    from services.guide_operator_effective_remuneration import (
+        attach_agreed_remuneration,
+    )
+
+    return attach_agreed_remuneration(user_id, entries)
 
 
 def get_entry(user_id: int, entry_id: str) -> dict[str, Any] | None:
@@ -536,9 +549,13 @@ def get_entry(user_id: int, entry_id: str) -> dict[str, Any] | None:
         entries = collapse_rows_to_entries([dict(row) for row in rows])
         if not entries:
             return None
-        return _attach_guide_operator_meta(entries[0])
+        return _with_agreed_remuneration(
+            user_id, [_attach_guide_operator_meta(entries[0])]
+        )[0]
 
-    return _attach_guide_operator_meta(row_to_entry_dict(dict(tour)))
+    return _with_agreed_remuneration(
+        user_id, [_attach_guide_operator_meta(row_to_entry_dict(dict(tour)))]
+    )[0]
 
 
 def _validate_times(start_time: str | None, end_time: str | None) -> None:

@@ -119,6 +119,13 @@ export function DayDetail() {
                 {!isGuideOperatorManaged(e) && e.income ? (
                   <div className="entry-row">${e.income}</div>
                 ) : null}
+                {isGuideOperatorManaged(e) && e.guideOperatorAgreedRemuneration ? (
+                  <div className="entry-row" data-testid={`go-agreed-${e.id}`}>
+                    {e.guideOperatorAgreedRemuneration.amountUsd === null
+                      ? t.guideOperatorAgreedUnspecified
+                      : `${t.guideOperatorAgreedLabel}: $${e.guideOperatorAgreedRemuneration.amountUsd}`}
+                  </div>
+                ) : null}
               </>
             )}
           </div>
