@@ -187,6 +187,14 @@ def entry_to_api(entry: dict[str, Any]) -> dict[str, Any]:
         payload["guideOperatorPendingCritical"] = bool(
             entry.get("guide_operator_pending_critical")
         )
+        money = entry.get("guide_operator_remuneration")
+        if money is not None:
+            # Agreed (not paid) whole-USD amount; null = not specified, 0 = unpaid work.
+            payload["guideOperatorAgreedRemuneration"] = {
+                "amountUsd": money["amount_usd"],
+                "source": money["source"],
+                "version": money["version"],
+            }
     return payload
 
 
@@ -195,6 +203,10 @@ def reports_summary_to_api(summary: dict[str, Any]) -> dict[str, Any]:
         "tourCount": summary["tour_count"],
         "workDays": summary["work_days"],
         "income": summary["income"],
+        "personalIncome": summary["personal_income"],
+        "operatorAgreedIncome": summary["operator_agreed_income"],
+        "operatorUnspecifiedDays": summary["operator_unspecified_days"],
+        "incomeComplete": summary["income_complete"],
         "tips": summary["tips"],
         "totalEarnings": summary["total_earnings"],
         "paidTours": summary["paid_tours"],
