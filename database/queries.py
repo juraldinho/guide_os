@@ -37,6 +37,7 @@ def create_tour(
     end_time: str | None = None,
     source: str = SOURCE_GUIDE_OS_BOT,
     day_locations_json: str | None = None,
+    *, conn=None,
 ) -> int:
     def operation(conn):
         cursor = conn.cursor()
@@ -84,6 +85,10 @@ def create_tour(
         )
         return cursor.lastrowid
 
+    if conn is not None:
+        if not conn.in_transaction:
+            raise ValueError("Caller transaction required")
+        return operation(conn)
     return run_write_with_retry(operation)
 
 def get_tours_for_month(user_id: int, month_start: str, month_end: str) -> list[dict]:
@@ -109,7 +114,7 @@ def get_tours_for_month(user_id: int, month_start: str, month_end: str) -> list[
     return [dict(row) for row in rows]
 
 
-def _calendar_read_rows(conn, rows) -> list[dict]:
+def _calendar_read_rows(conn, rows, *, close_on_error=True) -> list[dict]:
     """Read effective daily metadata in the same SQLite snapshot as calendar rows."""
     result = []
     for raw in rows:
@@ -139,7 +144,8 @@ def _calendar_read_rows(conn, rows) -> list[dict]:
                     != link["assignment_id"] + ":" + link["tour_day_id"]
                     or link["active_version_number"] != link["assignment_version"]
                 ):
-                    conn.close()
+                    if close_on_error:
+                        conn.close()
                     raise ValueError("inconsistent_explicit_day_projection")
                 row.update(
                     guide_operator_assignment_id=link["assignment_id"],
@@ -158,7 +164,8 @@ def _calendar_read_rows(conn, rows) -> list[dict]:
                     row["note"].removeprefix("go_assignment:") + ":"
                 )
             ):
-                conn.close()
+                if close_on_error:
+                    conn.close()
                 raise ValueError("unlinked_explicit_day_projection")
         result.append(row)
     return result
@@ -183,7 +190,7 @@ def get_tour_by_id(user_id: int, tour_id: int, *, conn=None) -> dict | None:
         (tour_id, user_id),
     )
 
-    rows = _calendar_read_rows(conn, cursor.fetchall())
+    rows = _calendar_read_rows(conn, cursor.fetchall(), close_on_error=own_connection)
     if own_connection:
         conn.close()
     return rows[0] if rows else None
@@ -191,6 +198,9 @@ def get_tour_by_id(user_id: int, tour_id: int, *, conn=None) -> dict | None:
 def delete_tour_by_id(user_id: int, tour_id: int) -> bool:
     def operation(conn):
         cursor = conn.cursor()
+        from database.google_calendar_queries import mark_tour_groups_deleted
+        groups = conn.execute("SELECT tour_group_id FROM tours WHERE user_id=? AND id=?", (user_id, tour_id)).fetchall()
+        mark_tour_groups_deleted(conn, user_id, [r[0] for r in groups if r[0]])
 
         cursor.execute(
             """
@@ -207,6 +217,8 @@ def delete_tour_by_id(user_id: int, tour_id: int) -> bool:
 def delete_tours_by_group_id(user_id: int, tour_group_id: str) -> int:
     def operation(conn):
         cursor = conn.cursor()
+        from database.google_calendar_queries import mark_tour_groups_deleted
+        mark_tour_groups_deleted(conn, user_id, [tour_group_id])
 
         cursor.execute(
             """
@@ -537,9 +549,11 @@ def get_all_tours_for_stats(user_id: int) -> list[dict]:
 
     return [dict(row) for row in rows]
 
-def get_tours_by_group_id(user_id: int, tour_group_id: str) -> list[dict]:
-    conn = get_connection()
-    conn.execute("BEGIN")
+def get_tours_by_group_id(user_id: int, tour_group_id: str, *, conn=None) -> list[dict]:
+    own_connection = conn is None
+    if own_connection:
+        conn = get_connection()
+        conn.execute("BEGIN")
     cursor = conn.cursor()
 
     cursor.execute(
@@ -552,9 +566,28 @@ def get_tours_by_group_id(user_id: int, tour_group_id: str) -> list[dict]:
         (user_id, tour_group_id),
     )
 
-    rows = _calendar_read_rows(conn, cursor.fetchall())
-    conn.close()
+    rows = _calendar_read_rows(conn, cursor.fetchall(), close_on_error=own_connection)
+    if own_connection:
+        conn.close()
     return rows
+
+def _tour_update_clear_fields(clear_fields, mapping):
+    """None keeps legacy omit semantics; only an explicit allowlist writes NULL."""
+    try:
+        if isinstance(clear_fields, (str, bytes)):
+            raise ValueError("clear_fields must be a collection")
+        cleared = frozenset(clear_fields)
+    except TypeError:
+        raise ValueError("Invalid clear_fields") from None
+    if cleared - {"note", "start_time", "end_time"}:
+        raise ValueError("Unsupported nullable field")
+    times = cleared & {"start_time", "end_time"}
+    if times and times != {"start_time", "end_time"}:
+        raise ValueError("Clear both time fields together")
+    if any(mapping[field] is not None for field in cleared):
+        raise ValueError("Cannot supply and clear the same field")
+    return cleared
+
 
 def update_tour_extended_by_group(
     user_id: int,
@@ -572,6 +605,7 @@ def update_tour_extended_by_group(
     end_time: str | None = None,
     source: str | None = None,
     day_locations_json: str | None = None,
+    *, conn=None, clear_fields=(),
 ) -> bool:
     fields: list[str] = []
     values: list[object] = []
@@ -592,8 +626,9 @@ def update_tour_extended_by_group(
         "day_locations_json": day_locations_json,
     }
 
+    cleared = _tour_update_clear_fields(clear_fields, mapping)
     for column, value in mapping.items():
-        if value is not None:
+        if value is not None or column in cleared:
             fields.append(f"{column} = ?")
             values.append(value)
 
@@ -612,6 +647,10 @@ def update_tour_extended_by_group(
         )
         return cursor.rowcount > 0
 
+    if conn is not None:
+        if not conn.in_transaction:
+            raise ValueError("Caller transaction required")
+        return operation(conn)
     return run_write_with_retry(operation)
 
 
@@ -631,6 +670,7 @@ def update_tour_extended(
     end_time: str | None = None,
     source: str | None = None,
     day_locations_json: str | None = None,
+    *, conn=None, clear_fields=(),
 ) -> bool:
     fields: list[str] = []
     values: list[object] = []
@@ -651,8 +691,9 @@ def update_tour_extended(
         "day_locations_json": day_locations_json,
     }
 
+    cleared = _tour_update_clear_fields(clear_fields, mapping)
     for column, value in mapping.items():
-        if value is not None:
+        if value is not None or column in cleared:
             fields.append(f"{column} = ?")
             values.append(value)
 
@@ -671,6 +712,10 @@ def update_tour_extended(
         )
         return cursor.rowcount > 0
 
+    if conn is not None:
+        if not conn.in_transaction:
+            raise ValueError("Caller transaction required")
+        return operation(conn)
     return run_write_with_retry(operation)
 
 
@@ -721,7 +766,7 @@ def get_tours_in_range(user_id: int, range_start: str, range_end: str, *, conn=N
         (user_id, range_end, range_start),
     )
 
-    rows = _calendar_read_rows(conn, cursor.fetchall())
+    rows = _calendar_read_rows(conn, cursor.fetchall(), close_on_error=own_connection)
     if own_connection:
         conn.close()
     return rows
@@ -2336,9 +2381,11 @@ def update_user_guide_languages(user_id: int, languages: list[str]) -> bool:
     return apply_user_profile_patch(user_id, guide_languages=languages)
 
 
-def get_guide_operator_assignment(assignment_id: str) -> dict | None:
-    ensure_db_ready()
-    conn = get_connection()
+def get_guide_operator_assignment(assignment_id: str, *, conn=None) -> dict | None:
+    own_connection = conn is None
+    if own_connection:
+        ensure_db_ready()
+        conn = get_connection()
     row = conn.execute(
         """
         SELECT *
@@ -2348,7 +2395,8 @@ def get_guide_operator_assignment(assignment_id: str) -> dict | None:
         """,
         (assignment_id,),
     ).fetchone()
-    conn.close()
+    if own_connection:
+        conn.close()
     return dict(row) if row else None
 
 

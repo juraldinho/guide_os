@@ -86,13 +86,17 @@ def optional_texts(obj, fields, limit=None):
         text(obj[field], field, limit, nullable=True)
 
 
-def validate_package(package):
+def validate_package(package, *, remuneration_enabled=False):
     p = keys(
         package,
         "schema_version company_id source_tour_revision tour assignment days drivers contacts group_summary working_conditions remuneration",
         "package keys",
     )
-    if p["schema_version"] != SCHEMA or p["remuneration"] is not None:
+    if type(remuneration_enabled) is not bool:
+        fail("remuneration capability")
+    if p["schema_version"] != SCHEMA or (
+        p["remuneration"] is not None and not remuneration_enabled
+    ):
         fail("schema or unsupported remuneration")
     uuid(p["company_id"], "company_id")
     integer(p["source_tour_revision"], "source_tour_revision")
@@ -236,10 +240,14 @@ def validate_package(package):
         fields = "allowance_text meals_text entrance_tickets_text transport_text additional_instructions"
         w = keys(p["working_conditions"], fields, "working_conditions keys")
         optional_texts(w, fields, 4000)
+    if remuneration_enabled:
+        from services.guide_operator_remuneration_service import validate_remuneration
+
+        validate_remuneration(p, list(zip(identities, dates, strict=True)))
     return p
 
 
-def validate_event(envelope, *, assignment_id):
+def validate_event(envelope, *, assignment_id, remuneration_enabled=False):
     """Validate a parsed event, preserving all values for canonical idempotency hashing."""
     keys(envelope, "event_id event_type occurred_at payload", "envelope keys")
     try:
@@ -266,7 +274,9 @@ def validate_event(envelope, *, assignment_id):
     uuid(p["guide_os_id"], "guide_os_id")
     if assignment_id != p["assignment_id"]:
         fail("path identity")
-    package = validate_package(p["working_package"])
+    package = validate_package(
+        p["working_package"], remuneration_enabled=remuneration_enabled
+    )
     a = package["assignment"]
     if a["id"] != assignment_id or a["guide_os_id"] != p["guide_os_id"]:
         fail("package identity")

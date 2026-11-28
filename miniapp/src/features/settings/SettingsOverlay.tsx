@@ -1,3 +1,4 @@
+import { GoogleCalendarConnection } from './GoogleCalendarConnection';
 import { Chip } from '@/components/ui/Chip';
 import { t } from '@/i18n/strings';
 import { useCalendar } from '@/features/calendar/CalendarContext';
@@ -15,6 +16,7 @@ export function SettingsOverlay() {
     updateNotifTime,
     setThemeMode,
     openDemoStates,
+    refreshEntries,
   } = useCalendar();
 
   if (!profile) return null;
@@ -55,6 +57,8 @@ export function SettingsOverlay() {
                 {t.copyTelegramId}
               </button>
             </div>
+
+            <GoogleCalendarConnection key={profile.telegramId} onSourceApplied={refreshEntries} />
 
             <ProfessionalProfileEditor
               profile={profile}

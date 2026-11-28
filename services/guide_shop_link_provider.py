@@ -459,9 +459,10 @@ async def start_guide_shop_link_provider(
         if miniapp_settings.enabled:
             if not miniapp_settings.bot_token:
                 raise MiniAppApiSettingsError("BOT_TOKEN is required for combined Mini App runtime")
+            from services.google_calendar_settings import GoogleCalendarSettings
             from web_api.app import register_miniapp_api_on_app
 
-            register_miniapp_api_on_app(app, miniapp_settings)
+            register_miniapp_api_on_app(app, miniapp_settings, google_settings=GoogleCalendarSettings.from_env(values))
     runner = web.AppRunner(app)
     try:
         await runner.setup()

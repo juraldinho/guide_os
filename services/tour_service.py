@@ -372,7 +372,7 @@ def _parse_guide_operator_assignment_id(
     return None
 
 
-def _attach_guide_operator_meta(entry: dict[str, Any]) -> dict[str, Any]:
+def _attach_guide_operator_meta(entry: dict[str, Any], *, conn=None) -> dict[str, Any]:
     """Expose stable Guide Operator projection metadata for Mini App calendar UX."""
     if entry.get("source") != SOURCE_DISPLAY[SOURCE_GUIDE_OPERATOR]:
         return entry
@@ -391,7 +391,7 @@ def _attach_guide_operator_meta(entry: dict[str, Any]) -> dict[str, Any]:
 
     enriched = dict(entry)
     enriched["guide_operator_assignment_id"] = assignment_id
-    assignment = get_guide_operator_assignment(assignment_id)
+    assignment = get_guide_operator_assignment(assignment_id, **({"conn": conn} if conn is not None else {}))
     if assignment is not None:
         enriched["guide_operator_version"] = int(
             assignment.get("active_version_number") or 1
@@ -415,7 +415,7 @@ def _attach_guide_operator_meta(entry: dict[str, Any]) -> dict[str, Any]:
     return enriched
 
 
-def row_to_entry_dict(row: dict[str, Any]) -> dict[str, Any]:
+def row_to_entry_dict(row: dict[str, Any], *, conn=None) -> dict[str, Any]:
     entry_type = row.get("entry_type", ENTRY_TYPE_TOUR)
     source_key = row.get("source") or SOURCE_GUIDE_OS_BOT
     source_display = SOURCE_DISPLAY.get(source_key, source_key)
@@ -471,10 +471,10 @@ def row_to_entry_dict(row: dict[str, Any]) -> dict[str, Any]:
             "guide_operator_version_unread", "guide_operator_pending_critical",
         ):
             entry[key] = row[key]
-    return _attach_guide_operator_meta(entry)
+    return _attach_guide_operator_meta(entry, conn=conn)
 
 
-def collapse_rows_to_entries(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def collapse_rows_to_entries(rows: list[dict[str, Any]], *, conn=None) -> list[dict[str, Any]]:
     groups: dict[str, list[dict[str, Any]]] = {}
     singles: list[dict[str, Any]] = []
 
@@ -487,15 +487,15 @@ def collapse_rows_to_entries(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
 
     collapsed: list[dict[str, Any]] = []
     for group_rows in groups.values():
-        collapsed.append(_merge_group_rows(group_rows))
+        collapsed.append(_merge_group_rows(group_rows, conn=conn))
     for row in singles:
-        collapsed.append(row_to_entry_dict(row))
+        collapsed.append(row_to_entry_dict(row, conn=conn))
 
     collapsed.sort(key=lambda e: (e["start_date"], e["id"]))
     return collapsed
 
 
-def _merge_group_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _merge_group_rows(rows: list[dict[str, Any]], *, conn=None) -> dict[str, Any]:
     ordered = sorted(rows, key=lambda r: (r["start_date"], r["id"]))
     merged = dict(ordered[0])
     merged["start_date"] = min(r["start_date"] for r in ordered)
@@ -514,7 +514,7 @@ def _merge_group_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     if locations:
         merged["day_locations_json"] = json.dumps(locations, ensure_ascii=False)
 
-    return row_to_entry_dict(merged)
+    return row_to_entry_dict(merged, conn=conn)
 
 
 def list_entries(user_id: int, from_date: str, to_date: str) -> list[dict[str, Any]]:
@@ -525,20 +525,20 @@ def list_entries(user_id: int, from_date: str, to_date: str) -> list[dict[str, A
     ]
 
 
-def get_entry(user_id: int, entry_id: str) -> dict[str, Any] | None:
-    tour = get_tour_by_id(user_id, int(entry_id))
+def get_entry(user_id: int, entry_id: str, *, conn=None) -> dict[str, Any] | None:
+    tour = get_tour_by_id(user_id, int(entry_id), **({"conn": conn} if conn is not None else {}))
     if not tour:
         return None
 
     group_id = tour.get("tour_group_id")
     if group_id:
-        rows = get_tours_by_group_id(user_id, group_id)
-        entries = collapse_rows_to_entries([dict(row) for row in rows])
+        rows = get_tours_by_group_id(user_id, group_id, **({"conn": conn} if conn is not None else {}))
+        entries = collapse_rows_to_entries([dict(row) for row in rows], conn=conn)
         if not entries:
             return None
-        return _attach_guide_operator_meta(entries[0])
+        return _attach_guide_operator_meta(entries[0], conn=conn)
 
-    return _attach_guide_operator_meta(row_to_entry_dict(dict(tour)))
+    return _attach_guide_operator_meta(row_to_entry_dict(dict(tour), conn=conn), conn=conn)
 
 
 def _validate_times(start_time: str | None, end_time: str | None) -> None:
@@ -575,17 +575,19 @@ def check_entry_conflicts(
     user_id: int,
     draft: TourEntryDraft,
     exclude_id: str | None = None,
+    *, conn=None,
 ) -> ConflictResult:
     if not draft.start_date or not draft.end_date:
         return None
 
     exclude_group_id: str | None = None
     if exclude_id is not None:
-        existing = get_tour_by_id(user_id, int(exclude_id))
+        existing = get_tour_by_id(user_id, int(exclude_id), **({"conn": conn} if conn is not None else {}))
         if existing:
             exclude_group_id = existing.get("tour_group_id")
 
-    entries = list_entries(user_id, draft.start_date, draft.end_date)
+    entries = (collapse_rows_to_entries(get_tours_in_range(user_id, draft.start_date, draft.end_date, conn=conn), conn=conn)
+               if conn is not None else list_entries(user_id, draft.start_date, draft.end_date))
     probe: dict[str, Any] = {
         "type": draft.entry_type,
         "title": draft.title,
@@ -644,7 +646,7 @@ def check_entry_conflicts(
     return warning
 
 
-def create_tour_entry(user_id: int, draft: TourEntryDraft) -> dict[str, Any]:
+def create_tour_entry(user_id: int, draft: TourEntryDraft, *, conn=None) -> dict[str, Any]:
     _validate_times(draft.start_time, draft.end_time)
 
     if draft.entry_type == ENTRY_TYPE_TOUR and not draft.title.strip():
@@ -675,12 +677,17 @@ def create_tour_entry(user_id: int, draft: TourEntryDraft) -> dict[str, Any]:
         start_time=draft.start_time,
         end_time=draft.end_time,
         source=draft.source,
+        **({"conn": conn} if conn is not None else {}),
     )
+    if conn is not None:
+        return row_to_entry_dict(get_tour_by_id(user_id, tour_id, conn=conn))
     return get_entry(user_id, str(tour_id))
 
 
-def update_tour_entry(user_id: int, entry_id: str, draft: TourEntryDraft) -> dict[str, Any] | None:
-    tour = get_tour_by_id(user_id, int(entry_id))
+def update_tour_entry(user_id: int, entry_id: str, draft: TourEntryDraft, *, conn=None, clear_fields=()) -> dict[str, Any] | None:
+    if conn is not None and not conn.in_transaction:
+        raise ValueError("Caller transaction required")
+    tour = get_tour_by_id(user_id, int(entry_id), **({"conn": conn} if conn is not None else {}))
     if not tour or is_operator_managed_tour(tour):
         return None
 
@@ -703,13 +710,16 @@ def update_tour_entry(user_id: int, entry_id: str, draft: TourEntryDraft) -> dic
         "source": draft.source,
     }
 
+    options = {"clear_fields": clear_fields} if clear_fields else {}
+    if conn is not None:
+        options["conn"] = conn
     group_id = tour.get("tour_group_id")
     if group_id:
-        update_tour_extended_by_group(user_id, group_id, **updates)
+        update_tour_extended_by_group(user_id, group_id, **updates, **options)
     else:
-        update_tour_extended(user_id, int(entry_id), **updates)
+        update_tour_extended(user_id, int(entry_id), **updates, **options)
 
-    return get_entry(user_id, entry_id)
+    return get_entry(user_id, entry_id, **({"conn": conn} if conn is not None else {}))
 
 
 def create_day_off_entry(user_id: int, start_date: str, end_date: str) -> dict[str, Any]:

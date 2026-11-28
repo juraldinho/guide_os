@@ -225,7 +225,243 @@ def _migrate_guide_os_identity(
         ) from exc
 
 
+def _init_google_calendar_schema(conn: sqlite3.Connection) -> None:
+    """Additive Google storage; no provider or tour lifecycle side effects."""
+    statements = [
+        """CREATE TABLE IF NOT EXISTS google_calendar_generations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_connections (
+            user_id INTEGER NOT NULL REFERENCES users(user_id),
+            account_key TEXT NOT NULL CHECK(length(account_key) > 0),
+            status TEXT NOT NULL CHECK(status IN ('connected', 'disconnected')),
+            generation INTEGER NOT NULL CHECK(typeof(generation) = 'integer' AND generation > 0),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(user_id, account_key)
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_credentials (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL,
+            ciphertext BLOB NOT NULL CHECK(typeof(ciphertext) = 'blob' AND length(ciphertext) > 0),
+            key_version TEXT NOT NULL CHECK(length(key_version) > 0),
+            PRIMARY KEY(user_id, account_key),
+            FOREIGN KEY(user_id, account_key)
+                REFERENCES google_calendar_connections(user_id, account_key) ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_calendars (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL,
+            calendar_key TEXT NOT NULL CHECK(length(calendar_key) > 0),
+            selected INTEGER NOT NULL CHECK(selected IN (0, 1)),
+            timezone TEXT NOT NULL CHECK(length(timezone) > 0), checkpoint TEXT,
+            PRIMARY KEY(user_id, account_key, calendar_key),
+            FOREIGN KEY(user_id, account_key)
+                REFERENCES google_calendar_connections(user_id, account_key) ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_sync_checkpoints (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL, calendar_key TEXT NOT NULL,
+            generation INTEGER NOT NULL CHECK(generation > 0),
+            grant_epoch INTEGER NOT NULL CHECK(grant_epoch >= 0),
+            query_fingerprint BLOB NOT NULL CHECK(length(query_fingerprint) = 32),
+            sync_token TEXT NOT NULL CHECK(length(sync_token) BETWEEN 1 AND 4096),
+            needs_rescan INTEGER NOT NULL CHECK(needs_rescan IN (0, 1)),
+            PRIMARY KEY(user_id, account_key, calendar_key),
+            FOREIGN KEY(user_id, account_key, calendar_key)
+                REFERENCES google_calendar_calendars(user_id, account_key, calendar_key) ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_sync_progress (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL, calendar_key TEXT NOT NULL,
+            generation INTEGER NOT NULL CHECK(generation > 0),
+            grant_epoch INTEGER NOT NULL CHECK(grant_epoch >= 0),
+            credential_tag BLOB NOT NULL CHECK(length(credential_tag) = 32),
+            query_version TEXT NOT NULL, window_start TEXT NOT NULL, window_end TEXT NOT NULL,
+            query_fingerprint BLOB NOT NULL CHECK(length(query_fingerprint) = 32),
+            claim_epoch INTEGER NOT NULL CHECK(claim_epoch > 0),
+            lease_until INTEGER NOT NULL CHECK(lease_until > 0),
+            mode TEXT NOT NULL CHECK(mode IN ('initial', 'incremental', 'recovery')),
+            position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 100),
+            base_sync_token TEXT CHECK(length(base_sync_token) BETWEEN 1 AND 4096),
+            next_page_token TEXT CHECK(length(next_page_token) BETWEEN 1 AND 4096),
+            seen_pages TEXT NOT NULL,
+            last_transition BLOB CHECK(length(last_transition) = 32),
+            complete INTEGER NOT NULL CHECK(complete IN (0, 1)),
+            CHECK((mode = 'incremental') = (base_sync_token IS NOT NULL)),
+            CHECK((position = 0 AND last_transition IS NULL AND next_page_token IS NULL AND complete = 0)
+                OR (position > 0 AND last_transition IS NOT NULL
+                    AND (complete = 0) = (next_page_token IS NOT NULL))),
+            PRIMARY KEY(user_id, account_key, calendar_key),
+            FOREIGN KEY(user_id, account_key, calendar_key)
+                REFERENCES google_calendar_calendars(user_id, account_key, calendar_key) ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_pending_events (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL, calendar_key TEXT NOT NULL,
+            occurrence_key TEXT NOT NULL, processing_order INTEGER NOT NULL CHECK(processing_order BETWEEN 0 AND 3),
+            event_json TEXT NOT NULL,
+            PRIMARY KEY(user_id, account_key, calendar_key, occurrence_key),
+            FOREIGN KEY(user_id, account_key, calendar_key)
+                REFERENCES google_calendar_sync_progress(user_id, account_key, calendar_key) ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_schedule (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL, calendar_key TEXT NOT NULL,
+            due_at INTEGER NOT NULL DEFAULT 0 CHECK(due_at >= 0),
+            revision INTEGER NOT NULL DEFAULT 0,
+            failures INTEGER NOT NULL DEFAULT 0 CHECK(failures BETWEEN 0 AND 6),
+            UNIQUE(user_id, account_key, calendar_key),
+            FOREIGN KEY(user_id, account_key, calendar_key)
+                REFERENCES google_calendar_calendars(user_id, account_key, calendar_key) ON DELETE CASCADE
+        )""",
+        """CREATE INDEX IF NOT EXISTS idx_google_calendar_schedule_due
+            ON google_calendar_schedule(due_at, user_id, account_key, calendar_key)""",
+        """CREATE TRIGGER IF NOT EXISTS google_calendar_schedule_selected
+        AFTER INSERT ON google_calendar_calendars WHEN NEW.selected = 1
+        BEGIN
+            INSERT INTO google_calendar_schedule(user_id, account_key, calendar_key)
+                VALUES (NEW.user_id, NEW.account_key, NEW.calendar_key);
+        END""",
+        """CREATE TRIGGER IF NOT EXISTS google_calendar_schedule_changed
+        AFTER UPDATE OF selected, timezone ON google_calendar_calendars
+        WHEN OLD.selected <> NEW.selected OR OLD.timezone <> NEW.timezone
+        BEGIN
+            DELETE FROM google_calendar_schedule WHERE user_id = OLD.user_id
+                AND account_key = OLD.account_key AND calendar_key = OLD.calendar_key;
+            INSERT INTO google_calendar_schedule(user_id, account_key, calendar_key)
+                SELECT NEW.user_id, NEW.account_key, NEW.calendar_key WHERE NEW.selected = 1;
+        END""",
+        """INSERT INTO google_calendar_schedule(user_id, account_key, calendar_key)
+            SELECT user_id, account_key, calendar_key FROM google_calendar_calendars WHERE selected = 1
+            ON CONFLICT(user_id, account_key, calendar_key) DO NOTHING""",
+        """CREATE TRIGGER IF NOT EXISTS google_calendar_sync_invalidate_selection
+        AFTER UPDATE OF selected, timezone ON google_calendar_calendars
+        WHEN OLD.selected <> NEW.selected OR OLD.timezone <> NEW.timezone
+        BEGIN
+            DELETE FROM google_calendar_sync_progress WHERE user_id = OLD.user_id
+                AND account_key = OLD.account_key AND calendar_key = OLD.calendar_key;
+            DELETE FROM google_calendar_sync_checkpoints WHERE user_id = OLD.user_id
+                AND account_key = OLD.account_key AND calendar_key = OLD.calendar_key;
+        END""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_sources (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL, calendar_key TEXT NOT NULL,
+            occurrence_key TEXT NOT NULL CHECK(length(occurrence_key) > 0),
+            event_id TEXT NOT NULL CHECK(length(event_id) > 0),
+            series_id TEXT, original_start_type TEXT, original_start TEXT,
+            disposition TEXT NOT NULL DEFAULT 'candidate'
+                CHECK(disposition IN ('candidate', 'ignored', 'linked', 'tour_deleted', 'source_removed')),
+            source_revision TEXT NOT NULL CHECK(length(source_revision) > 0),
+            confirmation_fingerprint TEXT,
+            confirmation_revision TEXT,
+            tour_group_id TEXT,
+            PRIMARY KEY(user_id, account_key, calendar_key, occurrence_key),
+            UNIQUE(user_id, account_key, calendar_key, event_id),
+            CHECK((series_id IS NULL AND original_start_type IS NULL AND original_start IS NULL)
+                OR (series_id IS NOT NULL AND length(series_id) > 0
+                    AND original_start_type IS NOT NULL
+                    AND original_start_type IN ('date', 'dateTime')
+                    AND original_start IS NOT NULL AND length(original_start) > 0)),
+            CHECK((disposition IN ('linked', 'tour_deleted') AND tour_group_id IS NOT NULL
+                    AND length(tour_group_id) > 0 AND confirmation_fingerprint IS NOT NULL
+                    AND length(confirmation_fingerprint) > 0 AND confirmation_revision IS NOT NULL
+                    AND length(confirmation_revision) > 0)
+                OR (disposition NOT IN ('linked', 'tour_deleted') AND tour_group_id IS NULL
+                    AND confirmation_fingerprint IS NULL AND confirmation_revision IS NULL)),
+            FOREIGN KEY(user_id, account_key, calendar_key)
+                REFERENCES google_calendar_calendars(user_id, account_key, calendar_key) ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_candidates (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL, calendar_key TEXT NOT NULL,
+            occurrence_key TEXT NOT NULL,
+            generation INTEGER NOT NULL CHECK(typeof(generation) = 'integer' AND generation > 0),
+            source_revision TEXT NOT NULL CHECK(length(source_revision) > 0),
+            source_snapshot TEXT NOT NULL, draft_content TEXT NOT NULL,
+            daily_rate INTEGER,
+            rate_explicit INTEGER NOT NULL CHECK(rate_explicit IN (0, 1)),
+            CHECK((rate_explicit = 0 AND daily_rate IS NULL)
+                OR (rate_explicit = 1 AND typeof(daily_rate) = 'integer'
+                    AND daily_rate >= 0 AND daily_rate <= 9223372036854775807)),
+            PRIMARY KEY(user_id, account_key, calendar_key, occurrence_key),
+            FOREIGN KEY(user_id, account_key, calendar_key, occurrence_key)
+                REFERENCES google_calendar_sources(user_id, account_key, calendar_key, occurrence_key)
+                ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_apply_commands (
+            user_id INTEGER NOT NULL, command_key TEXT NOT NULL,
+            input_hash TEXT NOT NULL, result_json TEXT NOT NULL,
+            PRIMARY KEY(user_id, command_key)
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_source_reviews (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL,
+            calendar_key TEXT NOT NULL, occurrence_key TEXT NOT NULL,
+            baseline_revision TEXT, baseline_snapshot TEXT,
+            current_revision TEXT NOT NULL, current_snapshot TEXT,
+            source_removed INTEGER NOT NULL CHECK(source_removed IN (0, 1)),
+            CHECK(baseline_snapshot IS NULL OR baseline_revision IS NOT NULL),
+            CHECK(source_removed = 0 OR current_snapshot IS NULL),
+            PRIMARY KEY(user_id, account_key, calendar_key, occurrence_key),
+            FOREIGN KEY(user_id, account_key, calendar_key, occurrence_key)
+                REFERENCES google_calendar_sources(user_id, account_key, calendar_key, occurrence_key)
+                ON DELETE CASCADE
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_oauth_epochs (
+            user_id INTEGER NOT NULL REFERENCES users(user_id),
+            environment TEXT NOT NULL
+                CHECK(environment IN ('development','test','staging','production')),
+            epoch INTEGER NOT NULL CHECK(typeof(epoch) = 'integer' AND epoch > 0),
+            PRIMARY KEY(user_id, environment)
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_oauth_attempts (
+            state_digest BLOB NOT NULL PRIMARY KEY
+                CHECK(typeof(state_digest) = 'blob' AND length(state_digest) = 32),
+            user_id INTEGER NOT NULL, environment TEXT NOT NULL,
+            session_binding BLOB NOT NULL
+                CHECK(typeof(session_binding) = 'blob' AND length(session_binding) = 32),
+            guard_epoch INTEGER NOT NULL CHECK(typeof(guard_epoch) = 'integer' AND guard_epoch > 0),
+            redirect_uri TEXT NOT NULL CHECK(length(redirect_uri) BETWEEN 1 AND 2048),
+            client_binding BLOB NOT NULL
+                CHECK(typeof(client_binding) = 'blob' AND length(client_binding) = 32),
+            created_at INTEGER NOT NULL CHECK(typeof(created_at) = 'integer' AND created_at >= 0),
+            expires_at INTEGER NOT NULL CHECK(typeof(expires_at) = 'integer'
+                AND expires_at > created_at AND expires_at <= created_at + 600),
+            status TEXT NOT NULL CHECK(status IN ('pending','consumed','invalidated')),
+            verifier_ciphertext BLOB, key_version TEXT, consumed_at INTEGER,
+            CHECK((status = 'pending' AND typeof(verifier_ciphertext) = 'blob'
+                    AND length(verifier_ciphertext) BETWEEN 33 AND 512
+                    AND key_version IS NOT NULL AND length(key_version) BETWEEN 1 AND 32)
+                OR (status != 'pending' AND verifier_ciphertext IS NULL AND key_version IS NULL)),
+            CHECK((status = 'consumed' AND consumed_at IS NOT NULL
+                    AND typeof(consumed_at) = 'integer' AND consumed_at >= created_at
+                    AND consumed_at < expires_at)
+                OR (status != 'consumed' AND consumed_at IS NULL)),
+            FOREIGN KEY(user_id, environment)
+                REFERENCES google_calendar_oauth_epochs(user_id, environment) ON DELETE CASCADE
+        )""",
+        """CREATE UNIQUE INDEX IF NOT EXISTS idx_google_oauth_pending_owner
+            ON google_calendar_oauth_attempts(user_id, environment) WHERE status = 'pending'""",
+        """CREATE INDEX IF NOT EXISTS idx_google_oauth_expiry
+            ON google_calendar_oauth_attempts(user_id, environment, expires_at)""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_grant_fences (
+            grant_key BLOB NOT NULL PRIMARY KEY
+                CHECK(typeof(grant_key) = 'blob' AND length(grant_key) = 32),
+            epoch INTEGER NOT NULL CHECK(typeof(epoch) = 'integer' AND epoch > 0),
+            phase TEXT NOT NULL CHECK(phase IN
+                ('clear','not_dispatched','in_flight','succeeded','rejected','ambiguous')),
+            operation_id BLOB,
+            updated_at INTEGER NOT NULL CHECK(typeof(updated_at) = 'integer' AND updated_at >= 0),
+            CHECK((phase = 'clear' AND operation_id IS NULL) OR
+                (phase != 'clear' AND typeof(operation_id) = 'blob' AND length(operation_id) = 32))
+        )""",
+        """CREATE TABLE IF NOT EXISTS google_calendar_credential_publications (
+            user_id INTEGER NOT NULL, account_key TEXT NOT NULL,
+            grant_epoch INTEGER NOT NULL CHECK(typeof(grant_epoch) = 'integer' AND grant_epoch >= 0),
+            PRIMARY KEY(user_id, account_key),
+            FOREIGN KEY(user_id, account_key)
+                REFERENCES google_calendar_credentials(user_id, account_key) ON DELETE CASCADE
+        )""",
+    ]
+    for statement in statements:
+        conn.execute(statement)
+
+
 def _init_db_schema(conn: sqlite3.Connection) -> None:
+    _init_google_calendar_schema(conn)
     cursor = conn.cursor()
 
     cursor.execute("""
