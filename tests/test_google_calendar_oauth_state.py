@@ -1,12 +1,14 @@
 """GC3b1 acceptance: synthetic sessions, ephemeral keys, fake time, temp DB."""
+import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
+import json
 import secrets
 import socket
 import sqlite3
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 
@@ -19,6 +21,11 @@ from services.google_calendar_crypto import (
 from services.google_calendar_oauth_state import (
     ATTEMPT_TTL_SECONDS, GoogleCalendarOAuthStateService, GoogleCalendarOAuthStateError,
 )
+from services import google_calendar_connection_service as connection
+from test_google_calendar_candidates import body, confirm, confirm_body, core_snapshot, seeded
+from test_google_calendar_connection_service import queue_connection, seed, stack, start, stored
+from test_google_calendar_source_apply import apply, command, setup_apply
+from test_google_calendar_sync_storage import claim, provision, publish
 
 
 def session(label='initiating-session'):
@@ -31,9 +38,18 @@ def digest(issued):
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
+    real_socket = socket.socket
+
     def forbidden(*args, **kwargs):
-        raise AssertionError('OAuth state foundation must not use network')
-    monkeypatch.setattr(socket, 'socket', forbidden)
+        raise AssertionError('Google Calendar lifecycle tests must not use network')
+
+    def local_socket(family=socket.AF_INET, *args, **kwargs):
+        # asyncio uses a local socketpair to wake its event loop.
+        if family != socket.AF_UNIX:
+            forbidden()
+        return real_socket(family, *args, **kwargs)
+
+    monkeypatch.setattr(socket, 'socket', local_socket)
     monkeypatch.setattr(socket, 'getaddrinfo', forbidden)
 
 
@@ -51,8 +67,9 @@ def foundation():
 
 def row_for(issued):
     with db.get_db_connection() as conn:
-        return dict(conn.execute('SELECT * FROM google_calendar_oauth_attempts WHERE state_digest=?',
-                                  (digest(issued),)).fetchone())
+        row = conn.execute('SELECT * FROM google_calendar_oauth_attempts WHERE state_digest=?',
+                           (digest(issued),)).fetchone()
+        return dict(row) if row else None
 
 
 def assert_current(service, attempt):
@@ -335,15 +352,17 @@ def test_gc2_lifecycle_blocks_old_attempts(foundation, operation, phase):
     else:
         with pytest.raises(GoogleCalendarOAuthStateError):
             service.consume(issued.state)
-    row = row_for(issued)
-    assert row['status'] == 'invalidated' and row['verifier_ciphertext'] is None
-    assert 'verified-account' not in repr(row)
     if operation == 'delete_integration_data':
+        assert row_for(issued) is None
         # Absence followed by a new connection cannot restore the old receipt.
         db.run_write_with_retry(lambda c: queries.create_connection(c, 101, 'verified-account'))
         if consumed is not None:
             with pytest.raises(GoogleCalendarOAuthStateError):
                 assert_current(service, consumed)
+    else:
+        row = row_for(issued)
+        assert row['status'] == 'invalidated' and row['verifier_ciphertext'] is None
+        assert 'verified-account' not in repr(row)
 
 
 def test_first_attempt_no_account_then_deletion_cannot_restore(foundation):
@@ -357,6 +376,261 @@ def test_first_attempt_no_account_then_deletion_cannot_restore(foundation):
         service.consume(issued.state)
     with db.get_db_connection() as conn:
         assert queries.get_connection_state(conn, 101, 'verified-account') is None
+
+
+ACCOUNT = 'stable-user'
+ACCOUNT_TABLES = (
+    'connections', 'credentials', 'credential_publications', 'calendars',
+    'sources', 'candidates', 'source_reviews', 'sync_checkpoints', 'sync_progress',
+    'pending_events', 'schedule',
+)
+
+
+def integration_snapshot():
+    with db.get_db_connection() as conn:
+        tables = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'google_calendar_%'")]
+        return {table: [tuple(r) for r in conn.execute(f'SELECT * FROM {table} ORDER BY rowid')]
+                for table in tables}
+
+
+def test_explicit_deletion_erases_account_data_and_blocks_stale_sync(stack):
+    service, _, detail, _ = setup_apply(stack)
+    transport = stack[2]
+    data = command(service, detail)
+    result = apply(service, detail, data)
+    assert result['status'] == 'applied' and '_accountScope' not in result
+    assert apply(service, detail, data) == result
+    generation = data['generation']
+    other_scope = (101, 'other-account')
+    other_owner = (202, ACCOUNT)
+
+    def populate(conn):
+        for owner, account in (other_scope, other_owner):
+            provision(conn, owner, account, 'other-calendar')
+        for calendar in ('checkpoint-calendar', 'pending-calendar'):
+            queries.upsert_calendar(conn, 101, ACCOUNT, generation, calendar,
+                                    selected=True, timezone_name='UTC')
+        for name, disposition in (('new', 'candidate'), ('ignore', 'ignored'),
+                                  ('removed', 'source_removed'), ('deleted', 'tour_deleted')):
+            occurrence = queries.upsert_source(conn, 101, ACCOUNT, generation, 'cal', name, 'v1')
+            if disposition == 'candidate':
+                queries.store_candidate(conn, 101, ACCOUNT, generation, 'cal', occurrence,
+                                        'v1', source_snapshot={}, draft_content={})
+            elif disposition == 'tour_deleted':
+                conn.execute("UPDATE google_calendar_sources SET disposition=?, tour_group_id=?, "
+                             "confirmation_fingerprint=?, confirmation_revision=? "
+                             "WHERE user_id=? AND account_key=? AND occurrence_key=?",
+                             (disposition, 'old-deleted-group', 'old-receipt', 'v1', 101, ACCOUNT, occurrence))
+            else:
+                conn.execute("UPDATE google_calendar_sources SET disposition=? "
+                             "WHERE user_id=? AND account_key=? AND occurrence_key=?",
+                             (disposition, 101, ACCOUNT, occurrence))
+        for owner, key, payload in (
+            (101, 'legacy-attributed', result),
+            (101, 'legacy-unattributed', {'groupId': 'missing-link'}),
+            (101, 'other-account-receipt', {'_accountScope': queries._apply_account_scope(*other_scope)}),
+            (202, 'other-owner-receipt', {'_accountScope': queries._apply_account_scope(*other_owner)}),
+        ):
+            conn.execute('INSERT INTO google_calendar_apply_commands VALUES (?,?,?,?)',
+                         (owner, key, 'synthetic-digest', json.dumps(payload)))
+        conn.execute("INSERT INTO daily_tips(user_id,tip_date,amount) VALUES (101,'2027-02-01',9)")
+        conn.execute("INSERT INTO guide_operator_assignments "
+                     "(assignment_id,guide_os_id,company_id,company_name,guide_connection_id,role,"
+                     "start_date,end_date,status,offer_event_id,offered_at) "
+                     "SELECT 'assignment',guide_os_id,'company','Example','connection','guide',"
+                     "'2027-01-01','2027-01-01','accepted','offer','2026-12-01' FROM users WHERE user_id=101")
+
+    db.run_write_with_retry(populate)
+    credentials = stored(stack)[1]
+    tag = queries.sync_credential_tag(credentials['ciphertext'], credentials['key_version'])
+    checkpoint = claim(generation, scope=(101, ACCOUNT, 'checkpoint-calendar'), credential_tag=tag)
+    publish(checkpoint, checkpoint='committed-token')
+    pending = claim(generation, scope=(101, ACCOUNT, 'pending-calendar'), credential_tag=tag)
+    _, pending = publish(pending, page='page-token', effect=lambda conn: queries.stage_sync_events(
+        conn, pending, [('pending-event', {'cancelled': False, 'series_id': None})],
+        final=False, max_events=1))
+    start(service)
+    start(service, owner=202)
+    grant = queries.google_grant_key(ACCOUNT)
+    db.run_write_with_retry(lambda conn: queries.begin_grant_revocation(conn, grant, b'g' * 32, 102))
+    before, core_before = integration_snapshot(), core_snapshot()
+    assert all(any(row[:2] == (101, ACCOUNT) for row in before['google_calendar_' + name])
+               for name in ACCOUNT_TABLES if name != 'schedule')
+    assert any(row[1:3] == (101, ACCOUNT) for row in before['google_calendar_schedule'])
+    calls = list(transport.calls)
+
+    service.delete_integration_data(101, ACCOUNT, generation)
+
+    after = integration_snapshot()
+    for name in ACCOUNT_TABLES:
+        table = 'google_calendar_' + name
+        offset = 1 if name == 'schedule' else 0
+        assert after[table] == [row for row in before[table] if row[offset:offset + 2] != (101, ACCOUNT)]
+    for name in ('oauth_attempts', 'oauth_epochs'):
+        table = 'google_calendar_' + name
+        owner_offset = 1 if name == 'oauth_attempts' else 0
+        assert after[table] == [row for row in before[table] if row[owner_offset] == 202]
+    assert {row[1] for row in after['google_calendar_apply_commands']} == {
+        'legacy-unattributed', 'other-account-receipt', 'other-owner-receipt',
+    }
+    assert after['google_calendar_grant_fences'] == before['google_calendar_grant_fences']
+    assert core_snapshot() == core_before and core_before['guide_operator_assignments']
+    assert core_before['tours'] and core_before['daily_tips']
+    assert transport.calls == calls
+    with pytest.raises(queries.GoogleGrantFenceError):
+        db.run_write_with_retry(lambda conn: queries.grant_publication_epoch(conn, ACCOUNT))
+    with pytest.raises(queries.GoogleCalendarStorageError):
+        publish(pending, now=103, checkpoint='stale', effect=lambda conn: pytest.fail('stale effect'))
+    with pytest.raises(connection.GoogleCalendarConnectionError):
+        apply(service, detail, data)
+
+
+def test_delete_disconnected_account_missing_and_foreign_fail_closed(stack):
+    service, _, detail, _ = setup_apply(stack)
+    data = command(service, detail)
+    receipt = apply(service, detail, data)
+    db.run_write_with_retry(lambda conn: conn.execute(
+        'UPDATE google_calendar_apply_commands SET result_json=? WHERE user_id=? AND command_key=?',
+        (json.dumps(receipt), 101, data['commandKey'])))
+    asyncio.run(service.disconnect(101, ACCOUNT))
+    assert apply(service, detail, data) == receipt
+    state, _ = stored(stack)
+    generation = state['generation']
+    # The command does not need a configured or initialized Google runtime.
+    delete_local = connection.GoogleCalendarConnectionService.delete_integration_data
+    before = integration_snapshot()
+    for owner, account, version in ((202, ACCOUNT, generation), (101, 'foreign', generation),
+                                    (101, ACCOUNT, data['generation']), (101, ACCOUNT, True)):
+        with pytest.raises(connection.GoogleCalendarConnectionError) as rejected:
+            delete_local(owner, account, version)
+        assert str(rejected.value) == str(connection.GoogleCalendarConnectionError())
+    assert integration_snapshot() == before
+    delete_local(101, ACCOUNT, generation)
+    assert stored(stack) == (None, None)
+    after = integration_snapshot()
+    assert not after['google_calendar_apply_commands']
+    with pytest.raises(connection.GoogleCalendarConnectionError):
+        delete_local(101, ACCOUNT, generation)
+    assert integration_snapshot() == after
+
+
+def test_delete_with_expired_authorization_needs_no_refresh(stack):
+    service, _, transport, _, clock = stack
+    seed(stack)
+    generation = stored(stack)[0]['generation']
+    clock['now'] += 24 * 3600
+    calls = list(transport.calls)
+    service.delete_integration_data(101, ACCOUNT, generation)
+    assert stored(stack) == (None, None)
+    assert transport.calls == calls
+
+
+def test_unattributable_legacy_receipt_is_retained_and_cannot_replay(stack):
+    service, _, detail, _ = setup_apply(stack)
+    data = command(service, detail)
+    receipt = apply(service, detail, data)
+
+    def lose_legacy_link(conn):
+        conn.execute('UPDATE google_calendar_apply_commands SET result_json=? WHERE user_id=? AND command_key=?',
+                     (json.dumps(receipt), 101, data['commandKey']))
+        conn.execute('DELETE FROM google_calendar_sources WHERE user_id=? AND account_key=?', (101, ACCOUNT))
+
+    db.run_write_with_retry(lose_legacy_link)
+    before = integration_snapshot()['google_calendar_apply_commands']
+    with pytest.raises(connection.GoogleCalendarCandidateStale):
+        apply(service, detail, data)
+    service.delete_integration_data(101, ACCOUNT, data['generation'])
+    assert integration_snapshot()['google_calendar_apply_commands'] == before
+    with pytest.raises(connection.GoogleCalendarCandidateStale):
+        apply(service, detail, data)
+
+
+def test_delete_rollback_and_explicit_reconnect_import(stack):
+    service, _, detail, old_tour = setup_apply(stack)
+    data = command(service, detail)
+    apply(service, detail, data)
+    start(service)
+    core_before, before = core_snapshot(), integration_snapshot()
+    db.run_write_with_retry(lambda conn: conn.execute(
+        "CREATE TRIGGER deletion_failure BEFORE DELETE ON google_calendar_connections "
+        "BEGIN SELECT RAISE(ABORT, 'injected deletion failure'); END"))
+    with pytest.raises(sqlite3.IntegrityError, match='injected deletion failure'):
+        service.delete_integration_data(101, ACCOUNT, data['generation'])
+    assert integration_snapshot() == before
+    db.run_write_with_retry(lambda conn: conn.execute('DROP TRIGGER deletion_failure'))
+    service.delete_integration_data(101, ACCOUNT, data['generation'])
+    assert core_snapshot() == core_before
+    _, _, new_detail = seeded(stack)
+    assert new_detail['generation'] > data['generation']
+    assert core_snapshot() == core_before  # Reconnect and load only recreate a candidate.
+    with pytest.raises(connection.GoogleCalendarConnectionError):
+        apply(service, detail, data)
+    draft = dict(new_detail['draft'], startDate='2027-03-01', endDate='2027-03-02')
+    new_detail = service.mutate_candidate(
+        101, ACCOUNT, new_detail['id'], body(new_detail, draft=draft, dailyRate='19'))
+    new_tour = confirm(service, new_detail, confirm_body(new_detail))
+    assert new_tour['status'] == 'created' and new_tour['entryId'] != old_tour['entryId']
+    assert set(core_before['tours']).issubset(core_snapshot()['tours'])
+
+
+@pytest.mark.parametrize('operation', ['callback', 'refresh'])
+def test_delete_fences_provider_response_in_flight(stack, operation):
+    service, _, transport, _, _ = stack
+    seed(stack)
+    queue_connection(transport)
+    request = (service.callback(start(service), code='synthetic-code') if operation == 'callback'
+               else service.refresh(101, ACCOUNT))
+
+    async def scenario():
+        waiting, release = asyncio.Event(), asyncio.Event()
+
+        async def pause():
+            waiting.set()
+            await release.wait()
+
+        transport.hook = pause
+        task = asyncio.create_task(request)
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        generation = stored(stack)[0]['generation']
+        service.delete_integration_data(101, ACCOUNT, generation)
+        released_state = integration_snapshot()
+        release.set()
+        if operation == 'callback':
+            with pytest.raises(GoogleCalendarOAuthStateError):
+                await task
+        else:
+            assert (await task).status == 'stale'
+        assert integration_snapshot() == released_state
+
+    asyncio.run(scenario())
+
+
+def test_delete_commits_before_in_flight_apply(stack, monkeypatch):
+    service, _, detail, _ = setup_apply(stack)
+    data = command(service, detail)
+    ready, release = Event(), Event()
+    write = db.run_write_with_retry
+
+    def interleave(operation):
+        if operation.__name__ == 'apply':
+            ready.set()
+            assert release.wait(5)
+        return write(operation)
+
+    monkeypatch.setattr(connection, 'run_write_with_retry', interleave)
+    core_before = core_snapshot()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(apply, service, detail, data)
+        try:
+            assert ready.wait(5)
+            service.delete_integration_data(101, ACCOUNT, data['generation'])
+        finally:
+            release.set()
+        with pytest.raises(connection.GoogleCalendarConnectionError):
+            future.result(timeout=5)
+    assert core_snapshot() == core_before
+    assert not integration_snapshot()['google_calendar_apply_commands']
 
 
 def test_lifecycle_invalidation_does_not_touch_other_owner(foundation):

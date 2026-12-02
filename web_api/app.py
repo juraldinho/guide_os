@@ -165,6 +165,7 @@ def register_google_calendar_routes(app, *, google_settings=None, provider=None,
     if 'gc_start' in app.router:
         return
     import hashlib
+    import json
     import sqlite3
     import asyncio
     from urllib.parse import urlsplit
@@ -269,6 +270,68 @@ def register_google_calendar_routes(app, *, google_settings=None, provider=None,
 
     source_actions = {'gc_linked_sources', 'gc_source_review', 'gc_source_apply'}
 
+    def authenticated_owner(request):
+        rid, owner, failure = _auth_or_error(request)
+        if failure is not None:
+            return rid, None, None, failure
+        # Require a durable Mini App session even when dev auth is enabled.
+        bearer = _extract_bearer_token(request)
+        if bearer is None or resolve_session_user_id(bearer) != owner:
+            return rid, None, None, error_response(
+                'auth_required', 'Требуется сессия Mini App.', rid, 401)
+        return rid, owner, bearer, None
+
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('Duplicate field')
+            result[key] = value
+        return result
+
+    async def deletion_generation(request):
+        account = request.match_info['account']
+        if (request.content_type != 'application/json' or not 1 <= len(account) <= 1024
+                or account != account.strip() or any(ord(c) < 32 or ord(c) == 127 for c in account)):
+            raise ValueError()
+        raw = await request.read()
+        if len(raw) > 4096:
+            raise web.HTTPRequestEntityTooLarge(max_size=4096, actual_size=len(raw))
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields)
+        if not isinstance(data, dict) or set(data) != {'generation'} or type(data['generation']) is not int:
+            raise ValueError()
+        return _candidate_integer(data['generation'])
+
+    async def execute_integration_data(request, owner, rid):
+        is_discovery = request.match_info.route.name == 'gc_deletion_accounts'
+        try:
+            if request.query or (is_discovery and request.can_read_body):
+                raise ValueError()
+            if not is_discovery:
+                generation = await deletion_generation(request)
+        except web.HTTPRequestEntityTooLarge:
+            return error_response('validation_error', 'Некорректный запрос.', rid, 413)
+        except (ValueError, RecursionError):
+            return error_response('validation_error', 'Некорректный запрос.', rid, 400)
+        if is_discovery:
+            return success_response(GoogleCalendarConnectionService.deletion_accounts(owner), rid)
+        try:
+            await asyncio.to_thread(GoogleCalendarConnectionService.delete_integration_data,
+                                    owner, request.match_info['account'], generation)
+        except GoogleCalendarConnectionError:
+            return error_response('connection_unavailable', 'Операция недоступна.', rid, 409)
+        return success_response({}, rid)
+
+    async def handle_integration_data(request):
+        rid = request_id(request)
+        try:
+            rid, owner, _, failure = authenticated_owner(request)
+            response = failure if failure is not None else await execute_integration_data(request, owner, rid)
+        except Exception:
+            response = error_response('internal_error', 'Внутренняя ошибка сервера.', rid, 500)
+        response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})
+        return response
+
     def linked_source_query(request):
         query = request.query
         if (request.can_read_body or 'generation' not in query
@@ -288,13 +351,9 @@ def register_google_calendar_routes(app, *, google_settings=None, provider=None,
         action = request.match_info.route.name
         try:
             if action != 'gc_callback':
-                rid, owner, failure = _auth_or_error(request)
+                rid, owner, bearer, failure = authenticated_owner(request)
                 if failure is not None:
                     return failure
-                # OAuth requires a real durable session, including in dev-auth installations.
-                bearer = _extract_bearer_token(request)
-                if bearer is None or resolve_session_user_id(bearer) != owner:
-                    return error_response('auth_required', 'Требуется сессия Mini App.', rid, 401)
             if not cfg.enabled or service is None:
                 return error_response('integration_disabled', 'Интеграция отключена.', rid, 503)
             if action == 'gc_callback':
@@ -338,14 +397,6 @@ def register_google_calendar_routes(app, *, google_settings=None, provider=None,
                 else:
                     data = await read_json_body(request, 65536)
                     if action == 'gc_source_apply':
-                        import json
-                        def unique_fields(pairs):
-                            result = {}
-                            for key, value in pairs:
-                                if key in result:
-                                    raise ValueError('Duplicate field')
-                                result[key] = value
-                            return result
                         data = json.loads(await request.read(), object_pairs_hook=unique_fields)
                         # Domain command key is authoritative; never use the generic cache.
                         keys = request.headers.getall('Idempotency-Key', [])
@@ -455,6 +506,10 @@ def register_google_calendar_routes(app, *, google_settings=None, provider=None,
         return response
 
     prefix = '/app/v1/google-calendar'
+    app.router.add_route('GET', prefix + '/integration-data/accounts', handle_integration_data,
+                         name='gc_deletion_accounts')
+    app.router.add_route('POST', prefix + '/accounts/{account}/delete-integration-data',
+                         handle_integration_data, name='gc_delete_integration_data')
     for method, path, name in (
         ('POST', '/oauth/start', 'gc_start'), ('GET', '/oauth/callback', 'gc_callback'),
         ('GET', '/connections', 'gc_status'), ('GET', '/accounts/{account}/calendars', 'gc_calendars'),

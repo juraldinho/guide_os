@@ -1,4 +1,5 @@
 import { GoogleCalendarCandidates } from './GoogleCalendarCandidates';
+import { GoogleIntegrationData } from './GoogleIntegrationData';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, checkedGoogleAuthorizationUrl, googleConnectionClient,
   createGoogleSourceCommand, getGoogleSourceSession, googleSourceClient, subscribeGoogleSourceSession,
@@ -50,25 +51,29 @@ export function GoogleCalendarConnection({ client = googleConnectionClient, enab
 
   const refresh = useCallback(async (requestedAccount?: string) => {
     const id = ++sequence.current;
+    const session = getGoogleSourceSession();
+    const isCurrent = () => id === sequence.current && session === getGoogleSourceSession();
     working.current = true; setBusy(true); setError(undefined); setListing(undefined); setConfirm(false);
     try {
       const result = await client.status();
-      if (id !== sequence.current) return;
+      if (!isCurrent()) return;
       setConnections(result.connections);
       const next = result.connections.find(c => c.accountId === (requestedAccount ?? currentAccount.current))
         ?? result.connections[0];
       currentAccount.current = next?.accountId; setAccount(next?.accountId);
       if (next?.ready === true && next.status === 'connected') {
         const calendars = await client.calendars(next.accountId);
-        if (id !== sequence.current) return;
+        if (!isCurrent()) return;
         setListing(calendars); setSelected(calendars.calendars.filter(c => c.selected).map(c => c.id));
       }
-    } catch (e) { if (id === sequence.current) setError(safeError(e)); }
-    finally { if (id === sequence.current) { working.current = false; setBusy(false); } }
+    } catch (e) { if (isCurrent()) setError(safeError(e)); }
+    finally { if (isCurrent()) { working.current = false; setBusy(false); } }
   }, [client]);
 
   useEffect(() => {
     if (!enabled) return;
+    setConnections([]); currentAccount.current = undefined; setAccount(undefined);
+    setAuthorization(undefined);
     void refresh();
     const returned = () => {
       if (document.visibilityState !== 'hidden' && !working.current) {
@@ -82,7 +87,7 @@ export function GoogleCalendarConnection({ client = googleConnectionClient, enab
     window.addEventListener('focus', returned); document.addEventListener('visibilitychange', returned);
     return () => { sequence.current++; working.current = false;
       window.removeEventListener('focus', returned); document.removeEventListener('visibilitychange', returned); };
-  }, [client, enabled, refresh]);
+  }, [client, enabled, refresh, sourceSession]);
 
   useEffect(() => {
     if (!authorization) return;
@@ -113,7 +118,28 @@ export function GoogleCalendarConnection({ client = googleConnectionClient, enab
       }
     }, 'Разрешите доступ в браузере и вернитесь в Mini App.');
   }
-  if (!enabled) return null;
+  function refreshAfterDeletion(deletedAccount: string) {
+    sequence.current++;
+    setConnections(rows => rows.filter(row => row.accountId !== deletedAccount));
+    if (currentAccount.current === deletedAccount) {
+      currentAccount.current = undefined;
+      setAccount(undefined);
+    }
+    setListing(undefined);
+    setAuthorization(undefined);
+    pending(false); setWaiting(false); setConfirm(false); setNotice('');
+    if (enabled && !disabled) void refresh();
+    else { working.current = false; setBusy(false); }
+  }
+
+  const deletion = <GoogleIntegrationData key={sourceSession} session={sourceSession}
+    client={client} onDeleted={refreshAfterDeletion} />;
+  if (!enabled) return <section aria-label="Данные Google Calendar"
+    style={{ padding: '12px 16px', display: 'grid', gap: 12 }}>
+    <h3 className="section-title">Google Calendar</h3>
+    <p>Интеграция Google Calendar отключена.</p>
+    {deletion}
+  </section>;
   return <section aria-label="Google Calendar" style={{ padding: '12px 16px', display: 'grid', gap: 12, color: 'var(--color-text-primary)' }}>
     <h3 className="section-title">Google Calendar</h3>
     <p>Выберите календари и загрузите события в отдельные черновики. Туры автоматически не создаются.</p>
@@ -182,6 +208,7 @@ export function GoogleCalendarConnection({ client = googleConnectionClient, enab
     <p>Разрешения Google отзываются отдельно в <a href="https://myaccount.google.com/connections"
       target="_blank" rel="noopener noreferrer">настройках Google Account</a>.
       Это действие не снимает блокировку восстановления.</p>
+    {deletion}
   </section>;
 }
 

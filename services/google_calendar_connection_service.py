@@ -351,6 +351,25 @@ class GoogleCalendarConnectionService:
             return outcome
         return await self._dispatch_revocation(work)
 
+    @staticmethod
+    def deletion_accounts(owner):
+        """Local owner-scoped selectors, independent of Google authorization."""
+        with get_db_connection() as conn:
+            return {'accounts': [
+                {'accountId': row['account_key'], 'status': row['status'],
+                 'generation': row['generation']}
+                for row in queries.list_connections(conn, owner)
+            ]}
+
+    @staticmethod
+    def delete_integration_data(owner, account, generation):
+        """Erase an exact local account. The caller supplies a trusted owner."""
+        try:
+            run_write_with_retry(lambda conn: queries.delete_integration_data(
+                conn, owner, account, generation))
+        except queries.GoogleCalendarStorageError:
+            raise GoogleCalendarConnectionError() from None
+
     def recover_revocation(self, grant_key, epoch, operation_id):
         """Trusted operator primitive, NEVER expose as an owner-facing endpoint.
 
@@ -687,11 +706,11 @@ class GoogleCalendarConnectionService:
         semantic = dict(data,groups=sorted(groups))
         fingerprint = digest([owner,account,identifier,semantic])
         def apply(conn):
-            receipt = queries.source_apply_receipt(conn,owner,key)
+            receipt = queries.source_apply_receipt(conn,owner,account,key)
             if receipt:
-                if receipt['input_hash'] != fingerprint:
+                if not receipt['account_matches'] or receipt['input_hash'] != fingerprint:
                     raise GoogleCalendarCandidateStale()
-                return json.loads(receipt['result_json'])
+                return receipt['result']
             review = self.source_change_review(owner,account,identifier,data['generation'],conn=conn)
             if review['version'] != data['version']:
                 raise GoogleCalendarCandidateStale()

@@ -331,14 +331,35 @@ def disconnect(conn, owner, account, generation):
 
 
 def delete_integration_data(conn, owner, account, generation):
+    """Erase one exact account namespace and the owner's pre-account OAuth work."""
     _write(conn)
-    state = get_connection_state(conn, owner, account)
-    if type(generation) is not int or not state or state['generation'] != generation:
+    if (type(owner) is not int or not 0 < owner <= 2**63 - 1
+            or type(generation) is not int or generation <= 0
+            or not isinstance(account, str) or not account.strip()):
         raise GoogleCalendarStorageError("Stale or inaccessible connection")
-    _invalidate_owner_oauth(conn, owner)
+    try:
+        account_scope = _apply_account_scope(owner, account)
+    except UnicodeError:
+        raise GoogleCalendarStorageError("Stale or inaccessible connection") from None
+    state = get_connection_state(conn, owner, account)
+    if not state or state['generation'] != generation:
+        raise GoogleCalendarStorageError("Stale or inaccessible connection")
+    # Legacy commands have no account column. Attribute only where all retained
+    # links for the owner's recorded tour group agree, before deleting those links.
+    conn.execute(f"""
+        DELETE FROM google_calendar_apply_commands
+        WHERE user_id=? AND CASE WHEN json_valid(result_json) THEN (
+            json_extract(result_json, '$._accountScope')=?
+            OR (json_type(result_json, '$._accountScope') IS NULL
+                AND json_extract(result_json, '$.groupId') IN ({_LEGACY_APPLY_GROUPS}))
+        ) END
+    """, (owner, account_scope, owner, account, account))
+    # Attempts have no verified account yet. Removing this owner's epoch rows
+    # cascades pending, consumed and invalidated attempts in every environment.
+    conn.execute("DELETE FROM google_calendar_oauth_epochs WHERE user_id=?", (owner,))
     conn.execute("DELETE FROM google_calendar_connections WHERE user_id=? AND account_key=?",
                  (owner, account))
-    # sqlite_sequence retains only an anonymous monotonic counter, never account data.
+    # The global grant coordinator and monotonic allocators stay intact.
 
 
 # GC3b1: no account identity is stored on pre-account authorization attempts.
@@ -757,11 +778,34 @@ def read_review_tours(conn, owner, group_id):
         'ORDER BY start_date,end_date,id', (owner, group_id))]
 
 
-def source_apply_receipt(conn, owner, key):
+_LEGACY_APPLY_GROUPS = """
+    SELECT tour_group_id FROM google_calendar_sources
+    WHERE user_id=? AND tour_group_id IS NOT NULL
+    GROUP BY tour_group_id
+    HAVING MIN(account_key)=? AND MAX(account_key)=?
+"""
+
+
+def _apply_account_scope(owner, account):
+    namespace = f'guide-os:google-apply-account:v1\0{owner}\0'.encode()
+    return hashlib.sha256(namespace + account.encode()).hexdigest()
+
+
+def source_apply_receipt(conn, owner, account, key):
     _write(conn)
     row = conn.execute('SELECT input_hash,result_json FROM google_calendar_apply_commands '
                        'WHERE user_id=? AND command_key=?', (owner, key)).fetchone()
-    return dict(row) if row else None
+    if row is None:
+        return None
+    result = json.loads(row['result_json'])
+    if '_accountScope' in result:
+        matches = result.pop('_accountScope') == _apply_account_scope(owner, account)
+    else:
+        matches = conn.execute(
+            f'SELECT 1 FROM ({_LEGACY_APPLY_GROUPS}) WHERE tour_group_id=?',
+            (owner, account, account, result.get('groupId')),
+        ).fetchone() is not None
+    return {'input_hash': row['input_hash'], 'result': result, 'account_matches': matches}
 
 
 def finish_source_apply(conn, owner, account, identifier, baseline, revision, key, fingerprint, result):
@@ -772,8 +816,9 @@ def finish_source_apply(conn, owner, account, identifier, baseline, revision, ke
     conn.execute('UPDATE google_calendar_source_reviews SET baseline_snapshot=?,baseline_revision=? '
                  'WHERE user_id=? AND account_key=? AND calendar_key=? AND occurrence_key=?',
                  (json.dumps(baseline,sort_keys=True), revision, owner, account, source['calendar_key'], source['occurrence_key']))
+    stored_result = dict(result, _accountScope=_apply_account_scope(owner, account))
     conn.execute('INSERT INTO google_calendar_apply_commands VALUES (?,?,?,?)',
-                 (owner,key,fingerprint,json.dumps(result,sort_keys=True)))
+                 (owner, key, fingerprint, json.dumps(stored_result, sort_keys=True)))
 
 
 def read_linked_source_page(conn, owner, account, after, limit):

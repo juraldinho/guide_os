@@ -880,6 +880,13 @@ export type GoogleConfirmationResult = { status: 'created'; entryId: string; gro
 export interface GoogleBatchItem { id: string; confirmation: GoogleConfirmation }
 export type GoogleBatchOutcome = GoogleConfirmationResult | { status: 'stale' | 'invalid' | 'unavailable' | 'recovery_required' | 'reauthorization_required' | 'unknown' };
 export interface GoogleBatchResult { items: { id: string; requestId: string; result: GoogleBatchOutcome }[] }
+export interface GoogleDeletionAccount {
+  accountId: string;
+  status: 'connected' | 'disconnected';
+  generation: number;
+}
+export type GoogleDeletionOutcome = { status: 'deleted' } | { status: 'unknown' }
+  | { status: 'rejected'; code: string; httpStatus: number };
 function validConfirmationResult(result: GoogleBatchOutcome): boolean {
   return !!result && (result.status === 'created' ? typeof result.entryId === 'string' && /^[1-9][0-9]*$/.test(result.entryId) && typeof result.groupId === 'string' && !!result.groupId
     : result.status === 'conflict' ? typeof result.date === 'string' && /^[0-9a-f]{64}$/.test(result.conflictToken)
@@ -887,6 +894,8 @@ function validConfirmationResult(result: GoogleBatchOutcome): boolean {
     : ['review_required','stale','invalid','unavailable','recovery_required','reauthorization_required','unknown'].includes(result.status));
 }
 export interface GoogleConnectionClient {
+  deletionAccounts(signal?: AbortSignal, session?: number): Promise<{ accounts: GoogleDeletionAccount[] }>;
+  deleteIntegrationData(account: string, generation: number, session: number, signal?: AbortSignal): Promise<GoogleDeletionOutcome>;
   status(): Promise<{ connections: GoogleConnection[] }>;
   load(account: string, generation: number): Promise<GoogleLoadResult>;
   candidates(account: string, generation: number, after?: string): Promise<{ generation: number; candidates: GoogleCandidate[]; nextCursor: string | null }>;
@@ -920,6 +929,39 @@ export function createGoogleConnectionHttpClient(): GoogleConnectionClient {
     apiRequest<T>(googlePrefix + path, { ...init, timeoutMs: 30000, cache: 'no-store' });
   const accountPath = (id: string) => '/accounts/' + encodeURIComponent(id);
   return {
+    async deletionAccounts(signal, session) {
+      signal?.throwIfAborted();
+      const wire = await sourceRequest('/integration-data/accounts', { signal }, parseDeletionWire, session);
+      signal?.throwIfAborted();
+      checkDeletionSession(session);
+      const error = deletionError(wire);
+      if (error) throw error;
+      if (wire.httpStatus !== 200 || wire.error !== undefined || !validDeletionAccounts(wire.data)) {
+        throw invalidGoogleResponse();
+      }
+      return wire.data;
+    },
+    async deleteIntegrationData(account, generation, session, signal) {
+      const invalid = invalidDeletionCommand(account, generation, session);
+      if (invalid) return invalid;
+      try {
+        signal?.throwIfAborted();
+        const wire = await sourceRequest(accountPath(account) + '/delete-integration-data', {
+          method: 'POST', body: JSON.stringify({ generation }), signal, redirect: 'error',
+        }, parseDeletionWire, session);
+        if (signal?.aborted || session !== getGoogleSourceSession()) return { status: 'unknown' };
+        if (wire.httpStatus === 200 && wire.error === undefined && isRecord(wire.data) && !Object.keys(wire.data).length) {
+          return { status: 'deleted' };
+        }
+        const error = deletionError(wire);
+        if (error && error.status < 500) return { status: 'rejected', code: error.code, httpStatus: error.status };
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          return { status: 'rejected', code: error.code, httpStatus: 401 };
+        }
+      }
+      return { status: 'unknown' };
+    },
     async load(account, generation) {
       const data = await request<GoogleLoadResult>(accountPath(account) + '/load', { method: 'POST', body: JSON.stringify({ generation }) });
       if (!['loaded', 'partial', 'failed'].includes(data.status) || !Number.isSafeInteger(data.generation)
@@ -998,9 +1040,11 @@ export function createGoogleConnectionHttpClient(): GoogleConnectionClient {
 
 export type GoogleMockState = 'disconnected' | 'connected' | 'not_ready' | 'reauthorization_required'
   | 'recovery_required' | 'disabled' | 'empty' | 'error';
+const mockDeletionEpochs = new WeakMap<object, number>();
 /** Explicit mock mode only; never a fallback after an HTTP failure. No Google navigation. */
 export function createGoogleConnectionMockClient(initial: GoogleMockState = 'disconnected'): GoogleConnectionClient {
   let state = initial;
+  let hasAccount = initial !== 'disconnected';
   let generation = 1;
   let selected: string[] = [];
   let scans = 0;
@@ -1035,7 +1079,30 @@ export function createGoogleConnectionMockClient(initial: GoogleMockState = 'dis
         end: {dateTime: row.source.endDate+'T'+row.source.endTime+':00+05:00'}
       } : {start:{date:row.source.startDate},end:{date:new Date(Date.parse(row.source.endDate)+86400000).toISOString().slice(0,10)}}) : null });
   };
-  return {
+  const client: GoogleConnectionClient = {
+    async deletionAccounts(signal, session) {
+      signal?.throwIfAborted();
+      checkDeletionSession(session);
+      return { accounts: hasAccount ? [{
+        accountId: 'mock-google-account', status: ['disconnected', 'disabled'].includes(state) ? 'disconnected' : 'connected',
+        generation,
+      }] : [] };
+    },
+    async deleteIntegrationData(account, expected, session, signal) {
+      const invalid = invalidDeletionCommand(account, expected, session);
+      if (invalid) return invalid;
+      if (signal?.aborted) return { status: 'unknown' };
+      if (!hasAccount || account !== 'mock-google-account' || expected !== generation) {
+        return { status: 'rejected', code: 'connection_unavailable', httpStatus: 409 };
+      }
+      hasAccount = false;
+      generation++;
+      selected = []; scans = 0;
+      rows.clear(); ignored.clear(); confirmations.clear();
+      mockDeletionEpochs.set(client, (mockDeletionEpochs.get(client) ?? 0) + 1);
+      if (state !== 'disabled' && state !== 'error' && state !== 'recovery_required') state = 'disconnected';
+      return { status: 'deleted' };
+    },
     async load(account, expected) {
       ready(account, expected);
       if (!selected.length) throw new ApiError('validation_error', 'Сначала выберите календари.', 400);
@@ -1104,13 +1171,13 @@ export function createGoogleConnectionMockClient(initial: GoogleMockState = 'dis
     },
     async status() {
       check();
-      return {connections:state==='disconnected'?[]:[{accountId:'mock-google-account',
+      return {connections:!hasAccount || state==='disconnected'?[]:[{accountId:'mock-google-account',
         status:state==='recovery_required'||state==='reauthorization_required'?state:'connected',
         ready:state==='connected'||state==='empty',generation}]};
     },
     async start() {
       check(); if(state==='recovery_required') throw new ApiError('recovery_required','Требуется восстановление.',409);
-      state='connected';generation++;selected=[];rows.clear();
+      state='connected';hasAccount=true;generation++;selected=[];rows.clear();
       return {authorizationUrl:null,expiresAt:Math.floor(Date.now()/1000)+600};
     },
     async calendars() {
@@ -1126,6 +1193,7 @@ export function createGoogleConnectionMockClient(initial: GoogleMockState = 'dis
       check();generation++;selected=[];rows.clear();if(state!=='recovery_required')state='disconnected';
     },
   };
+  return client;
 }
 export const googleConnectionClient = USE_MOCK_API ? createGoogleConnectionMockClient() : createGoogleConnectionHttpClient();
 
@@ -1281,6 +1349,60 @@ async function sourceRequest(path: string, init: RequestInit, parse = parseSourc
   try { return await apiRequestOnce<SourceWire>(googlePrefix+path,{...init,cache:'no-store',signal:combineAbortSignals(init.signal ?? undefined,controller.signal)},false,{parse,retryAuth:false,sourceSession}); }
   finally { clearTimeout(timer); }
 }
+function validDeletionAccountId(value: unknown): value is string {
+  return typeof value === 'string' && !!value && [...value].length <= 1024 && value === value.trim()
+    && value !== '.' && value !== '..' && !/[\x00-\x1f\x7f]|[\uD800-\uDFFF]/u.test(value);
+}
+
+function validDeletionAccounts(value: unknown): value is { accounts: GoogleDeletionAccount[] } {
+  if (!isRecord(value) || Object.keys(value).length !== 1 || !Array.isArray(value.accounts)) return false;
+  const selectors = new Set<string>();
+  return value.accounts.every(row => {
+    if (!isRecord(row) || Object.keys(row).length !== 3 || !validDeletionAccountId(row.accountId)
+        || (row.status !== 'connected' && row.status !== 'disconnected')
+        || typeof row.generation !== 'number' || !Number.isSafeInteger(row.generation) || row.generation <= 0
+        || selectors.has(row.accountId)) return false;
+    selectors.add(row.accountId);
+    return true;
+  });
+}
+
+function checkDeletionSession(session?: number) {
+  if (session !== undefined && session !== getGoogleSourceSession()) {
+    throw new ApiError('source_session_changed', 'Сессия Mini App изменилась.', 401);
+  }
+}
+
+function invalidDeletionCommand(account: string, generation: number, session: number): GoogleDeletionOutcome | undefined {
+  if (session !== getGoogleSourceSession()) {
+    return { status: 'rejected', code: 'source_session_changed', httpStatus: 401 };
+  }
+  if (!validDeletionAccountId(account) || !Number.isSafeInteger(generation) || generation <= 0) {
+    return { status: 'rejected', code: 'validation_error', httpStatus: 400 };
+  }
+}
+
+async function parseDeletionWire(response: Response): Promise<SourceWire> {
+  const value: unknown = await response.json().catch(error => {
+    if (isAbortError(error)) throw error;
+    throw invalidGoogleResponse();
+  });
+  if (!isRecord(value) || Object.keys(value).length !== 2 || !isRecord(value.meta)
+      || typeof value.meta.request_id !== 'string' || !value.meta.request_id.trim()) throw invalidGoogleResponse();
+  return { httpStatus: response.status, data: value.data, error: value.error };
+}
+
+const deletionErrorCodes: Readonly<Record<number, string>> = {
+  400: 'validation_error', 401: 'auth_required', 403: 'forbidden',
+  409: 'connection_unavailable', 413: 'validation_error', 500: 'internal_error',
+};
+function deletionError(wire: SourceWire): ApiError | undefined {
+  const code = deletionErrorCodes[wire.httpStatus];
+  if (code && wire.data === undefined && isRecord(wire.error) && wire.error.code === code) {
+    return new ApiError(code, 'Операция с данными Google Calendar недоступна.', wire.httpStatus);
+  }
+}
+
 const linkedSourceErrorStatuses: Readonly<Record<string, number>> = {
   validation_error: 400, auth_required: 401, forbidden: 403, candidate_stale: 409,
   recovery_required: 409, reauthorization_required: 409, connection_unavailable: 409,
@@ -1422,13 +1544,25 @@ export function createGoogleSourceMockClient(
   account = 'mock-google-account',
   connection?: Pick<GoogleConnectionClient, 'status'>,
 ): GoogleSourceClient {
-  const rows = structuredClone(reviews ?? demoSourceReviews());
+  const rows = structuredClone([...(reviews ?? demoSourceReviews())]);
   const demoApply = reviews === undefined && outcomes === undefined;
   const stale = () => linkedSourcesUnavailable('candidate_stale', 409);
   const cursorOffsets = new Map<string, {generation: number; pageSize: number; offset: number}>();
   let cursorGeneration: number | undefined;
   const receipts=new Map<string,{body:string;result:GoogleSourceApplyOutcome}>();
   const attempted=new Map<string,string>();let next=0;
+  let deletionEpoch = connection ? mockDeletionEpochs.get(connection) ?? 0 : 0;
+
+  function clearDeletedMockData() {
+    if (!connection) return;
+    const currentEpoch = mockDeletionEpochs.get(connection) ?? 0;
+    if (currentEpoch === deletionEpoch) return;
+    deletionEpoch = currentEpoch;
+    rows.length = 0;
+    cursorOffsets.clear();
+    attempted.clear();
+    receipts.clear();
+  }
 
   async function ready(requestedAccount: string, generation: number): Promise<void> {
     if (requestedAccount !== account) throw stale();
@@ -1437,6 +1571,7 @@ export function createGoogleSourceMockClient(
       return;
     }
     const {connections} = await connection.status();
+    clearDeletedMockData();
     const current = connections.find(row => row.accountId === account);
     if (!current || current.generation !== generation) throw stale();
     if (current.status === 'recovery_required' || current.status === 'reauthorization_required') {
@@ -1477,6 +1612,7 @@ export function createGoogleSourceMockClient(
       return structuredClone({...found, generation});
     },
     async apply(command,signal) {
+      clearDeletedMockData();
       if (signal?.aborted) return {status:'unknown',code:'transport_or_invalid_response'};
       const body=JSON.stringify([command.account,command.source,command.body]);
       const previous=attempted.get(command.body.commandKey);
