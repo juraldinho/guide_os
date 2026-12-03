@@ -358,8 +358,9 @@ def register_google_calendar_routes(app, *, google_settings=None, provider=None,
                 return error_response('integration_disabled', 'Интеграция отключена.', rid, 503)
             if action == 'gc_callback':
                 query = request.query
-                if (not set(query) <= {'state', 'code', 'error', 'scope', 'authuser', 'prompt'}
-                        or any(len(query.getall(k)) != 1 for k in query)
+                # OAuth response extensions are advisory. Only the stored attempt binds an owner.
+                if (len(query) != len(set(query))
+                        or ('iss' in query and query['iss'] != 'https://accounts.google.com')
                         or 'state' not in query or (('code' in query) == ('error' in query))):
                     raise ValueError()
                 result = asdict(await service.callback(query['state'], code=query.get('code'), error=query.get('error')))

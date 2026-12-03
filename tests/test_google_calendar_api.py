@@ -334,6 +334,29 @@ def test_callback_cannot_rebind_to_other_session(api):
     run(scenario())
 
 
+def test_google_callback_accepts_provider_metadata_and_validates_issuer(api):
+    async def scenario():
+        call, transport, _, _, _ = api
+        _, started = await call('POST', '/oauth/start')
+        state = parse_qs(urlsplit(started['data']['authorizationUrl']).query)['state'][0]
+        callback = '/oauth/callback?state=' + state + '&code=synthetic'
+        for invalid in ('&iss=https://other.invalid', '&iss=', '&code=another',
+                        '&state=another', '&error=access_denied',
+                        '&iss=https://accounts.google.com&iss=https://accounts.google.com'):
+            status, data = await call('GET', callback + invalid, auth=False)
+            assert (status, data['error']['code']) == (400, 'validation_error')
+        assert not transport.calls
+
+        transport.results.extend([Response(token()), Response({'id': 'account'})])
+        metadata = '&iss=https%3A%2F%2Faccounts.google.com&hd=example.invalid&extra=opaque'
+        status, data = await call('GET', callback + metadata, auth=False)
+        assert status == 200 and data['data']['status'] == 'connected'
+        assert len(transport.calls) == 2
+        assert (await call('GET', callback + metadata, auth=False))[0] == 409
+        assert len(transport.calls) == 2
+    run(scenario())
+
+
 def test_denied_callback_burns_state_without_provider_call(api):
     async def scenario():
         call, transport, _, _, _ = api
