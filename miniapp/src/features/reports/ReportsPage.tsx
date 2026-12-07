@@ -172,7 +172,7 @@ export function ReportsPage() {
       </div>
 
       <p className="text-muted">Фильтры применяются к турам. Чаевые учитываются за весь выбранный период.</p>
-      <p className="text-muted">Доход от туров включает выбранные оплаченные и неоплаченные туры. Чаевые уже получены.</p>
+      <p className="text-muted">{t.reportAgreedIncomeNote}</p>
       {summaryError ? <div role="alert">Не удалось загрузить итоги. <button className="btn btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></div> :
       !summaryLoaded ? <p role="status">Загрузка итогов…</p> :
       <div className="summary-grid" data-testid="tour-reports-summary">
@@ -185,8 +185,16 @@ export function ReportsPage() {
           <div className="value">{summary.workDays}</div>
         </div>
         <div className="summary-item">
-          <div className="label">Доход от туров</div>
-          <div className="value">${summary.income}</div>
+          <div className="label">{t.reportAgreedIncome}</div>
+          <div className="value">${summary.income}{summary.incomeComplete === false ? '+' : ''}</div>
+          {summary.operatorAgreedIncome || summary.operatorUnspecifiedDays ? (
+            <div data-testid="operator-agreed-income">
+              <div className="label">{t.reportIncludingOperator(summary.operatorAgreedIncome ?? 0)}</div>
+              {summary.operatorUnspecifiedDays ? (
+                <div className="label">{t.reportOperatorUnspecifiedDays(summary.operatorUnspecifiedDays)}</div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         <div className="summary-item">
           <div className="label">{t.metricPaidTours}</div>
@@ -201,7 +209,7 @@ export function ReportsPage() {
           <div className="value">${summary.tips}</div>
         </div>
         <div className="summary-item">
-          <div className="label">Общий доход</div>
+          <div className="label">{t.reportAgreedIncomeWithTips}</div>
           <div className="value">${summary.totalEarnings}</div>
         </div>
       </div>}

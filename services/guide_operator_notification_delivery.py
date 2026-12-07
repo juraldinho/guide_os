@@ -31,7 +31,7 @@ from services.guide_operator_notification_delivery_settings import (
     GuideOperatorNotificationDeliverySettings,
 )
 from services.guide_operator_notification_outbox import NOTIFICATION_TYPES
-from services.guide_operator_assignment_service import get_assignment_for_guide, GuideOperatorAssignmentError
+from services.guide_operator_assignment_service import get_assignment_projection_for_guide, GuideOperatorAssignmentError
 from utils.guide_os_identity import GuideOsIdentityError, validate_guide_os_id
 
 logger = logging.getLogger("guide_os.guide_operator_notification_delivery")
@@ -220,13 +220,45 @@ def render_notification_text(notification_type: str, company_name: str) -> str:
     return template.format(company=company)
 
 
+_ROLE_LABELS = {
+    "main_guide": "Основной гид", "assistant_guide": "Помощник гида",
+    "accompanying_guide": "Сопровождающий гид", "local_guide": "Местный гид",
+    "meet_and_greet": "Встреча и проводы", "other": "Другая роль",
+}
+
+
+def _short_date(value: object) -> str:
+    text = str(value or "")
+    return f"{text[8:10]}.{text[5:7]}" if len(text) >= 10 and text[4] == "-" else text
+
+
+def _explicit_days_lines(scope: dict[str, Any], package: dict[str, Any]) -> str:
+    """Role, selected working days and (when complete) proposed pay for an explicit-day offer."""
+    lines = ""
+    role = _ROLE_LABELS.get(str(scope.get("role") or ""))
+    if role:
+        lines += f"\nРоль: {role}"
+    days = package.get("days")
+    if isinstance(days, list) and days:
+        dates = [_short_date(day.get("date")) for day in days if isinstance(day, dict) and day.get("date")]
+        if dates:
+            shown = ", ".join(dates[:6]) + (f" и ещё {len(dates) - 6}" if len(dates) > 6 else "")
+            lines += f"\nРабочие дни ({len(dates)}): {shown}"
+    remuneration = package.get("remuneration")
+    if isinstance(remuneration, dict) and isinstance(remuneration.get("days"), list) and remuneration["days"]:
+        amounts = [row.get("amount_usd") for row in remuneration["days"] if isinstance(row, dict)]
+        if amounts and all(isinstance(amount, int) and not isinstance(amount, bool) for amount in amounts):
+            lines += f"\nПредложенная оплата: {sum(amounts)} USD"
+    return lines
+
+
 def assignment_notification_content(row: dict[str, Any], public_url: str) -> tuple[str, str, str]:
     """Read the immutable snapshot only after binding the notification to its guide."""
     kind = row["notification_type"]
     text = render_notification_text(kind, row["company_name"])
     if not row.get("assignment_id"):
         return text, public_url, BUTTON_TEXT
-    assignment = get_assignment_for_guide(row["guide_os_id"], row["assignment_id"])
+    assignment = get_assignment_projection_for_guide(row["guide_os_id"], row["assignment_id"])
     number = int(row["version_number"])
     version = get_guide_operator_assignment_version(row["assignment_id"], number)
     if version is None:
@@ -244,6 +276,8 @@ def assignment_notification_content(row: dict[str, Any], public_url: str) -> tup
     start = scope.get("start_date") or assignment["start_date"]
     end = scope.get("end_date") or assignment["end_date"]
     text += f"\n{title}\n{start} — {end}"
+    if assignment.get("projection_mode") == "explicit_days":
+        text += _explicit_days_lines(scope, package)
     is_change = kind in {"ordinary_version_change", "critical_confirmation_required"}
     if is_change:
         labels = {

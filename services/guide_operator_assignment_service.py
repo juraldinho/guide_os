@@ -508,6 +508,18 @@ def get_assignment_for_guide(guide_os_id: str, assignment_id: str) -> dict[str, 
     return row
 
 
+def get_assignment_projection_for_guide(guide_os_id: str, assignment_id: str) -> dict[str, Any]:
+    """Guide-bound assignment for any supported projection mode; fails closed like the legacy getter."""
+    from database.queries import get_guide_operator_assignment_projection_for_guide
+
+    identity = validate_guide_os_id(guide_os_id)
+    assignment_id = _require_nonempty(assignment_id, "assignment_id")
+    row = get_guide_operator_assignment_projection_for_guide(identity, assignment_id)
+    if row is None:
+        raise AssignmentNotFoundError("Assignment was not found.")
+    return row
+
+
 def get_assignment_version_for_guide(
     guide_os_id: str, assignment_id: str, version_number: int = 1
 ) -> dict[str, Any]:

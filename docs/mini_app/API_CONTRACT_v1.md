@@ -1109,3 +1109,19 @@ Tests use real in-process router/auth and one actual loopback TestClient/TestSer
 flow, temp DB and synthetic provider transports. `git diff --check`: PASS.
 Full backend not repeated for isolated route wiring; frontend tests/build not run
 because frontend is unchanged. Historical parallel reports-test limitation remains.
+
+### Stage 5B — agreed Guide Operator remuneration (local, not deployed)
+
+- `GET /app/v1/entries` / `entries/{id}`: explicit-day Guide Operator rows with an
+  active agreed day add `guideOperatorAgreedRemuneration {amountUsd, source, version}`.
+  `amountUsd` is a whole-USD integer: `0` = explicitly agreed zero, `null` = not
+  specified. It is the agreed amount, never a payment state (`payment` stays `null`).
+- `GET /app/v1/reports/summary` keeps its fields and adds `personalIncome`,
+  `operatorAgreedIncome`, `operatorUnspecifiedDays`, `incomeComplete`. `income` now
+  includes `operatorAgreedIncome` (so `income = personalIncome + operatorAgreedIncome`,
+  `totalEarnings = income + tips`). When `operatorUnspecifiedDays > 0`, `income` is a
+  lower bound (`incomeComplete=false`). Paid/unpaid filters exclude operator rows.
+- Source of truth: `services/guide_operator_effective_remuneration.py` reads only
+  `guide_operator_remuneration_effective` (`state='active'`, accepted assignment,
+  session user's `guide_os_id`). Pending/rejected critical packages, offers,
+  cancelled or removed days are never counted; their history rows stay stored.

@@ -13,6 +13,10 @@ export interface ReportsSummary {
   tourCount: number;
   workDays: number;
   income: number;
+  personalIncome?: number;
+  operatorAgreedIncome?: number;
+  operatorUnspecifiedDays?: number;
+  incomeComplete?: boolean;
   paidTours: number;
   unpaidTours: number;
 }

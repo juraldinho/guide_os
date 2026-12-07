@@ -11,6 +11,9 @@ export function calcSummary(
   const { from, to } = range;
   let tourCount = 0;
   let income = 0;
+  let operatorAgreedIncome = 0;
+  let operatorUnspecifiedDays = 0;
+  const countedOperatorDays = new Set<string>();
   let paidTours = 0;
   let unpaidTours = 0;
   const workDaysSet = new Set<string>();
@@ -31,7 +34,15 @@ export function calcSummary(
 
     tourCount += 1;
     overlap.forEach((d) => workDaysSet.add(d));
-    if (!operatorManaged) {
+    if (operatorManaged) {
+      const money = e.guideOperatorAgreedRemuneration;
+      const key = `${e.guideOperatorAssignmentId}:${e.startDate}`;
+      if (money && !countedOperatorDays.has(key)) {
+        countedOperatorDays.add(key);
+        if (money.amountUsd === null) operatorUnspecifiedDays += 1;
+        else operatorAgreedIncome += money.amountUsd;
+      }
+    } else {
       income += (e.income || 0) * overlap.length;
       if (e.payment === 'paid') paidTours += 1;
       else unpaidTours += 1;
@@ -41,7 +52,11 @@ export function calcSummary(
   return {
     tourCount,
     workDays: workDaysSet.size,
-    income,
+    income: income + operatorAgreedIncome,
+    personalIncome: income,
+    operatorAgreedIncome,
+    operatorUnspecifiedDays,
+    incomeComplete: operatorUnspecifiedDays === 0,
     paidTours,
     unpaidTours,
   };

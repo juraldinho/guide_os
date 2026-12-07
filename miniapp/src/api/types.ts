@@ -30,6 +30,12 @@ export interface CalendarEntry {
   guideOperatorVersionUnread?: boolean | null;
   /** True when a critical version awaits guide confirm/reject. */
   guideOperatorPendingCritical?: boolean | null;
+  /** Agreed (not paid) whole-USD remuneration of this assignment day; amountUsd null = not specified. */
+  guideOperatorAgreedRemuneration?: {
+    amountUsd: number | null;
+    source: 'default' | 'manual';
+    version: number;
+  } | null;
 }
 
 export interface TourFormValues {
@@ -205,6 +211,14 @@ export interface ReportsSummary {
   tourCount: number;
   workDays: number;
   income: number;
+  /** Income from the guide's own tours (excludes Guide Operator agreed amounts). */
+  personalIncome?: number;
+  /** Sum of known agreed Guide Operator amounts (whole USD); not necessarily received. */
+  operatorAgreedIncome?: number;
+  /** Operator working days whose amount is not specified (never counted as zero). */
+  operatorUnspecifiedDays?: number;
+  /** False when some operator days have no amount, so `income` is a lower bound. */
+  incomeComplete?: boolean;
   paidTours: number;
   unpaidTours: number;
   period?: ReportsSummaryPeriod;

@@ -935,3 +935,59 @@ def test_two_successive_published_changes_have_distinct_immutable_links():
     assert http.calls[1]['web_app_url'].endswith('go_version=3')
     assert 'Бухара' in http.calls[1]['text'] and 'Водитель' in http.calls[1]['text']
     assert '2026-10-20' in http.calls[1]['text']
+
+
+def _make_explicit(assignment_id: str, *, amounts: list[int | None] | None = None) -> None:
+    """Turn a seeded legacy projection into an explicit-day one with a v2 immutable package."""
+    amounts = amounts if amounts is not None else [100, 250]
+    dates = ["2026-11-13", "2026-11-14", "2026-11-15"][: len(amounts)]
+    package = {
+        "schema_version": "assignment.working_package.v2",
+        "tour": {"title": "Лор"},
+        "assignment": {"role": "main_guide", "start_date": "2026-11-13", "end_date": "2026-11-15"},
+        "days": [{"date": d} for d in dates],
+        "remuneration": {"currency": "USD", "days": [{"tour_day_id": str(i), "amount_usd": a} for i, a in enumerate(amounts)]},
+    }
+
+    def operation(conn):
+        conn.execute("UPDATE guide_operator_assignments SET projection_mode='explicit_days' WHERE assignment_id=?", (assignment_id,))
+        conn.execute("UPDATE guide_operator_assignment_versions SET working_package_json=? WHERE assignment_id=?", (json.dumps(package), assignment_id))
+
+    run_write_with_retry(operation)
+
+
+def test_explicit_day_offer_is_claimed_delivered_once_with_role_days_and_pay() -> None:
+    guide, _ = _seed_guide(1301)
+    aid = str(uuid4())
+    eid = _insert_notification(guide_os_id=guide, notification_type="assignment_offer", assignment_id=aid, version_number=1)
+    _make_explicit(aid)
+    http = FakeTelegram()
+    first = deliver_one_notification(settings=_settings(), clock=FrozenClock(), http_client=http, source_event_id=eid)
+    assert first is not None and first.outcome == "delivered"
+    assert len(http.calls) == 1
+    text = http.calls[0]["text"]
+    assert "Роль: Основной гид" in text and "Рабочие дни (2): 13.11, 14.11" in text and "Предложенная оплата: 350 USD" in text
+    assert http.calls[0]["web_app_url"].endswith(f"go_assignment={aid}") and http.calls[0]["button_text"] == "Посмотреть назначение"
+    # idempotent: a second pass neither claims nor resends the delivered notification
+    again = deliver_one_notification(settings=_settings(), clock=FrozenClock(), http_client=http, source_event_id=eid)
+    assert again is None and len(http.calls) == 1
+
+
+def test_explicit_day_pay_is_omitted_when_any_amount_is_unknown() -> None:
+    guide, _ = _seed_guide(1302)
+    aid = str(uuid4())
+    eid = _insert_notification(guide_os_id=guide, notification_type="assignment_offer", assignment_id=aid, version_number=1)
+    _make_explicit(aid, amounts=[100, None])
+    http = FakeTelegram()
+    assert deliver_one_notification(settings=_settings(), clock=FrozenClock(), http_client=http, source_event_id=eid).outcome == "delivered"
+    assert "Предложенная оплата" not in http.calls[0]["text"] and "Рабочие дни (2)" in http.calls[0]["text"]
+
+
+def test_legacy_range_offer_text_and_delivery_are_unchanged() -> None:
+    guide, _ = _seed_guide(1303)
+    aid = str(uuid4())
+    eid = _insert_notification(guide_os_id=guide, notification_type="assignment_offer", assignment_id=aid, version_number=1)
+    http = FakeTelegram()
+    result = deliver_one_notification(settings=_settings(), clock=FrozenClock(), http_client=http, source_event_id=eid)
+    assert result.outcome == "delivered" and len(http.calls) == 1
+    assert "Рабочие дни" not in http.calls[0]["text"] and "Роль:" not in http.calls[0]["text"]

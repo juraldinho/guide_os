@@ -171,15 +171,15 @@ def test_sparse_cancel_pending_keeps_peer_history_and_notifications(
         assert is_guide_operator_guide_notification_current(
             notification_id=row["id"], now_iso=NOW
         ) is (row["notification_type"] == "assignment_cancellation")
-    assert (
-        claim_guide_operator_guide_notification_for_delivery(
-            now_iso=NOW,
-            lease_until_iso="2026-11-08T00:00:00+00:00",
-            permanent_error_codes=(),
-            notification_id=cancelled[0]["id"],
-        )
-        is None
+    # Explicit-day notifications are deliverable since the notification claim supports both projection modes.
+    claimed = claim_guide_operator_guide_notification_for_delivery(
+        now_iso=NOW,
+        lease_until_iso="2026-11-08T00:00:00+00:00",
+        permanent_error_codes=(),
+        notification_id=cancelled[0]["id"],
     )
+    assert claimed is not None and claimed["id"] == cancelled[0]["id"]
+    new = evidence(identity)  # the claim only leases the row; refresh the baseline after it
     command = domain.AssignmentCancellationIntake(
         event_id=cancel["event_id"], **cancel["payload"]
     )

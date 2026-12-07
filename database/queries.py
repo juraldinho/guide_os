@@ -2503,6 +2503,27 @@ def get_guide_operator_assignment_for_guide(
     return dict(row) if row else None
 
 
+def get_guide_operator_assignment_projection_for_guide(
+    guide_os_id: str, assignment_id: str
+) -> dict | None:
+    """Guide-bound assignment row for any supported projection mode (legacy range or explicit days)."""
+    identity = validate_guide_os_id(guide_os_id)
+    ensure_db_ready()
+    conn = get_connection()
+    row = conn.execute(
+        """
+        SELECT *
+        FROM guide_operator_assignments
+        WHERE projection_mode IN ('legacy_range','explicit_days')
+          AND assignment_id = ? AND guide_os_id = ?
+        LIMIT 1
+        """,
+        (assignment_id, identity),
+    ).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
 def list_guide_operator_pending_offers(guide_os_id: str) -> list[dict]:
     identity = validate_guide_os_id(guide_os_id)
     ensure_db_ready()
@@ -3112,7 +3133,7 @@ def claim_guide_operator_guide_notification_for_delivery(
 
     def operation(conn):
         clauses = [
-            "NOT EXISTS (SELECT 1 FROM guide_operator_assignments AS a WHERE a.assignment_id = guide_operator_guide_notifications.assignment_id AND a.projection_mode <> 'legacy_range')",
+            "NOT EXISTS (SELECT 1 FROM guide_operator_assignments AS a WHERE a.assignment_id = guide_operator_guide_notifications.assignment_id AND a.projection_mode NOT IN ('legacy_range', 'explicit_days'))",
             "delivery_status = 'pending'",
             "(next_attempt_at IS NULL OR next_attempt_at <= ?)",
         ]
