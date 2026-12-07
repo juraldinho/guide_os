@@ -225,8 +225,8 @@ def test_delivery_scope_mapping(event_type: str, scope: str) -> None:
     assert delivery_scope(event_type) == scope
 
 
-def test_all_seven_events_have_paths() -> None:
-    assert len(DELIVERABLE_EVENT_TYPES) == 7
+def test_all_events_have_paths() -> None:
+    assert len(DELIVERABLE_EVENT_TYPES) == 8
     for event_type in DELIVERABLE_EVENT_TYPES:
         field = "connection_id" if event_type == EVENT_CONNECTION_DECIDED else "assignment_id"
         path = delivery_path(
@@ -386,6 +386,17 @@ def _payload_for(event_type: str, guide_os_id: str, aggregate_id: str) -> dict[s
             "version_number": 2,
             "acknowledged_at": "2026-09-05T10:00:00+00:00",
             "decision_event_id": str(uuid4()),
+        }
+    if event_type == "assignment.days_cancelled.v1":
+        return {
+            "assignment_id": aggregate_id,
+            "guide_os_id": guide_os_id,
+            "base_version_number": 1,
+            "cancelled_day_ids": [str(uuid4())],
+            "whole": False,
+            "reason": "Заболел",
+            "actor": "guide",
+            "cancelled_at": "2026-09-05T10:00:00+00:00",
         }
     raise AssertionError(event_type)
 

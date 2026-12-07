@@ -37,6 +37,11 @@ from services.guide_operator_connection_service import (
     ConnectionValidationError as _ConnectionValidationError,
     require_confirmed_connection_for_offer,
 )
+from services.guide_operator_cancellation_service import (
+    cancelled_day_ids,
+    read_cancelled_day_ids,
+    without_days,
+)
 from services.guide_operator_notification_outbox import (
     insert_guide_operator_guide_notification,
 )
@@ -2214,6 +2219,15 @@ def build_assignment_detail_for_guide(
     if active_payload is None:
         raise AssignmentValidationError("Active assignment version snapshot is required.")
 
+    # A fully cancelled assignment keeps its original snapshot as history.
+    removed = (
+        set() if assignment["status"] == "cancelled" else read_cancelled_day_ids(assignment_id)
+    )
+    if removed:
+        active_payload = {
+            **active_payload,
+            "working_package": without_days(active_payload["working_package"], removed),
+        }
     unread = int(assignment.get("active_version_unread") or 0) == 1
     if assignment["status"] == "cancelled":
         conflicts: list[str] = []
@@ -2229,7 +2243,10 @@ def build_assignment_detail_for_guide(
     pending_critical = _pending_critical_version_for_detail(
         assignment=assignment,
         guide_os_id=guide_os_id,
-        versions=version_payloads,
+        versions=[
+            {**row, "working_package": without_days(row["working_package"], removed)}
+            for row in version_payloads
+        ],
     )
 
     return {
@@ -3585,6 +3602,9 @@ def _release_daily_row(conn, projection_id: int, user_id: int) -> None:
 def _replace_daily_projections(
     conn, assignment: dict, package: dict, version: int, user_id: int, scope: list[tuple[str, str]]
 ) -> None:
+    # Last line of defence: no caller, including repair, may revive a cancelled day.
+    removed = cancelled_day_ids(conn, assignment["assignment_id"])
+    scope = [item for item in scope if item[0] not in removed]
     old = {row["tour_day_id"]: row for row in _daily_links(conn, assignment["assignment_id"])}
     desired = {key for key, _ in scope}
     # Remove only mutable links first: permits date swaps under immediate UNIQUE
@@ -3884,7 +3904,10 @@ def _apply_explicit_projection_decision_local(
             ).fetchone()
             if active is None:
                 raise AssignmentValidationError("Active snapshot is missing.")
-            active_package = _load_working_package_json(active["working_package_json"])
+            active_package = without_days(
+                _load_working_package_json(active["working_package_json"]),
+                cancelled_day_ids(conn, assignment_id),
+            )
             expected = _explicit_scope(assignment, active_package, local_money_enabled=money_supported)
             if money_supported:
                 from services.guide_operator_remuneration_service import (
@@ -3980,7 +4003,10 @@ def _apply_explicit_projection_decision_local(
                     "initial" if accepting else "critical"
                 ):
                     raise AssignmentValidationError("Immutable target snapshot is missing.")
-                package = json.loads(version["working_package_json"])
+                package = without_days(
+                    json.loads(version["working_package_json"]),
+                    cancelled_day_ids(conn, assignment_id),
+                )
                 if transitioning:
                     assignment = {
                         **assignment, "projection_mode": "explicit_days",

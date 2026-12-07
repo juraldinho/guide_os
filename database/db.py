@@ -1403,6 +1403,27 @@ def _init_db_schema(conn: sqlite3.Connection) -> None:
     ON guide_operator_critical_version_decisions(guide_os_id, assignment_id)
     """)
 
+    # Immediate day cancellations: permanent records, also the inbox/replay identity.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS guide_operator_day_cancellations (
+            event_id TEXT PRIMARY KEY,
+            assignment_id TEXT NOT NULL REFERENCES guide_operator_assignments(assignment_id),
+            guide_os_id TEXT NOT NULL,
+            actor TEXT NOT NULL CHECK(actor IN ('guide','operator')),
+            reason TEXT NOT NULL,
+            whole INTEGER NOT NULL CHECK(whole IN (0,1)),
+            base_version_number INTEGER NOT NULL CHECK(base_version_number>=1),
+            days_json TEXT NOT NULL,
+            cancelled_at TEXT NOT NULL,
+            payload_hash TEXT NOT NULL,
+            applied INTEGER NOT NULL CHECK(applied IN (0,1))
+        )
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_go_day_cancellations_assignment
+        ON guide_operator_day_cancellations(assignment_id)
+    """)
+
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS guide_operator_outbox (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

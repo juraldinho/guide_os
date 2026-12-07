@@ -5,6 +5,7 @@ import type {
   GuideOperatorAssignment,
   GuideOperatorAssignmentDetail,
   GuideOperatorAssignmentLists,
+  GuideOperatorCancelDaysInput,
   GuideOperatorChangeSummaryItem,
   GuideOperatorConnection,
   GuideOperatorLifecycleSection,
@@ -15,6 +16,7 @@ import { useToast } from '@/components/ui/Toast';
 import { useCalendar } from '@/features/calendar/CalendarContext';
 import { guideOperatorRoleLabel as roleLabel } from '@/features/calendar/lib/dayStatus';
 import { t } from '@/i18n/strings';
+import { CancellationHistory, GuideCancellation, cancelledBannerText } from './GuideCancellation';
 
 type ListError = 'offline' | 'generic';
 type ConfirmKind = 'accept' | 'decline' | 'confirm_critical' | 'reject_critical' | null;
@@ -571,9 +573,10 @@ function WorkingPackageSections({
           role="status"
           data-testid="go-cancelled-banner"
         >
-          {t.guideOperatorCancelledBanner}
+          {cancelledBannerText(detail)}
         </p>
       ) : null}
+      <CancellationHistory items={detail.cancellations ?? []} />
       {showChanges ? (
         <section
           className="guide-operator-changes"
@@ -1122,6 +1125,28 @@ export function GuideOperatorPage() {
     }
   };
 
+  const submitCancellation = async (input: GuideOperatorCancelDaysInput) => {
+    if (!selectedId || submitting) return;
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      await guideOsClient.cancelGuideOperatorDays(selectedId, input);
+    } catch (error) {
+      setSubmitting(false);
+      throw error;
+    }
+    showToast(t.guideOperatorCancelledToast);
+    setSelectedId(null);
+    try {
+      await loadLists();
+      if (typeof refreshEntries === 'function') {
+        await refreshEntries();
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const submitAcknowledge = async () => {
     if (!selectedId || !detail || submitting) return;
     setSubmitting(true);
@@ -1204,7 +1229,10 @@ export function GuideOperatorPage() {
   const emptyCopy = sectionEmpty(section);
   const viewingVersion =
     detail?.versions.find((row) => row.versionNumber === viewingVersionNumber) ?? null;
-  const viewingPackage = viewingVersion?.workingPackage ?? detail?.workingPackage ?? {};
+  const showingDaysInForce = Boolean(detail?.cancellations?.length)
+    && viewingVersionNumber === detail?.activeVersion.versionNumber;
+  const viewingPackage = (showingDaysInForce ? undefined : viewingVersion?.workingPackage)
+    ?? detail?.workingPackage ?? {};
   const canAcknowledge =
     Boolean(detail) &&
     detail!.assignment.status === 'accepted' &&
@@ -1628,6 +1656,14 @@ export function GuideOperatorPage() {
                     {submitting ? t.guideOperatorSubmitting : t.guideOperatorAcknowledge}
                   </button>
                 </div>
+              ) : null}
+              {detail.cancellationEnabled && detail.assignment.status === 'accepted' && confirmKind === null ? (
+                <GuideCancellation
+                  key={detail.assignment.id}
+                  detail={detail}
+                  submitting={submitting}
+                  onSubmit={submitCancellation}
+                />
               ) : null}
               {detail.assignment.status === 'offered' ? (
                 confirmKind === null ? (

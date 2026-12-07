@@ -11,6 +11,7 @@ from services.guide_operator_assignment_v2_contract import (
     validate_event,
     validate_package,
 )
+from services.guide_operator_cancellation_service import cancelled_day_ids, without_days
 from services.guide_operator_notification_outbox import (
     insert_guide_operator_guide_notification,
 )
@@ -196,7 +197,10 @@ def receive_assignment_event_v2(
     table = "guide_operator_offer_inbox" if offer else "guide_operator_version_inbox"
     ensure_db_ready()
 
+    original_package = package
+
     def operation(conn):
+        package = original_package
         prior = conn.execute(
             f"SELECT * FROM {table} WHERE event_id=?", (event_id,)
         ).fetchone()
@@ -291,9 +295,13 @@ def receive_assignment_event_v2(
                 raise domain.AssignmentValidationError(
                     "Version gap or stale active version."
                 )
-            previous = _snapshot(
-                conn, assignment_id, assignment["active_version_number"]
+            removed = cancelled_day_ids(conn, assignment_id)
+            previous = without_days(
+                _snapshot(conn, assignment_id, assignment["active_version_number"]),
+                removed,
             )
+            # Compare what stays in force; the received snapshot is stored unchanged.
+            incoming, package = package, without_days(package, removed)
             severity = payload["severity"]
             if assignment["projection_mode"] == "explicit_days":
                 validate_package(previous, remuneration_enabled=money_receive_enabled)
@@ -417,7 +425,7 @@ def receive_assignment_event_v2(
                 assignment_id,
                 payload["version_number"],
                 severity,
-                json.dumps(package, sort_keys=True),
+                json.dumps(package if offer else incoming, sort_keys=True),
                 payload["offered_at"] if offer else payload["published_at"],
                 None
                 if offer

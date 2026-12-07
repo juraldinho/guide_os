@@ -3032,7 +3032,7 @@ def is_guide_operator_guide_notification_current(
         notification = conn.execute(
             """
             SELECT guide_os_id, notification_type, connection_id,
-                   assignment_id, version_number
+                   assignment_id, version_number, source_event_id
             FROM guide_operator_guide_notifications
             WHERE id = ?
             LIMIT 1
@@ -3114,6 +3114,13 @@ def is_guide_operator_guide_notification_current(
                 active_version = int(assignment["active_version_number"])
             except (TypeError, ValueError):
                 return None
+            partial = conn.execute(
+                "SELECT 1 FROM guide_operator_day_cancellations "
+                "WHERE event_id = ? AND actor = 'operator' AND applied = 1 AND whole = 0",
+                (notification["source_event_id"],),
+            ).fetchone()
+            if partial is not None:
+                return True
             return assignment["status"] == "cancelled" and active_version == version_number
         return None
     finally:

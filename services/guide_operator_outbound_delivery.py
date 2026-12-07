@@ -23,6 +23,10 @@ from database.queries import (
     claim_guide_operator_outbox_for_delivery,
     finish_guide_operator_outbox_delivery,
 )
+from services.guide_operator_cancellation_service import (
+    EVENT_ASSIGNMENT_DAYS_CANCELLED,
+    PAYLOAD_KEYS as CANCELLATION_PAYLOAD_KEYS,
+)
 from services.guide_operator_outbound_settings import (
     GuideOperatorOutboundConfigurationError,
     GuideOperatorOutboundSettings,
@@ -60,6 +64,7 @@ DELIVERABLE_EVENT_TYPES = frozenset(
         EVENT_VERSION_RECEIVED_ACK,
         EVENT_CRITICAL_VERSION_DECIDED,
         EVENT_VERSION_ACKNOWLEDGED,
+        EVENT_ASSIGNMENT_DAYS_CANCELLED,
     }
 )
 
@@ -71,6 +76,7 @@ _EVENT_SCOPE = {
     EVENT_VERSION_RECEIVED_ACK: SCOPE_VERSIONS_DECIDE,
     EVENT_CRITICAL_VERSION_DECIDED: SCOPE_VERSIONS_DECIDE,
     EVENT_VERSION_ACKNOWLEDGED: SCOPE_VERSIONS_DECIDE,
+    EVENT_ASSIGNMENT_DAYS_CANCELLED: SCOPE_ASSIGNMENTS_DECIDE,
 }
 
 _PATH_ID_FIELD = {
@@ -81,6 +87,7 @@ _PATH_ID_FIELD = {
     EVENT_VERSION_RECEIVED_ACK: "assignment_id",
     EVENT_CRITICAL_VERSION_DECIDED: "assignment_id",
     EVENT_VERSION_ACKNOWLEDGED: "assignment_id",
+    EVENT_ASSIGNMENT_DAYS_CANCELLED: "assignment_id",
 }
 
 _PATH_TEMPLATE = {
@@ -99,6 +106,7 @@ _PATH_TEMPLATE = {
     EVENT_VERSION_ACKNOWLEDGED: (
         "/integration/v1/assignments/{path_id}/version-acknowledged"
     ),
+    EVENT_ASSIGNMENT_DAYS_CANCELLED: "/integration/v1/assignments/{path_id}/days-cancelled",
 }
 
 _PAYLOAD_KEYS = {
@@ -175,6 +183,7 @@ _PAYLOAD_KEYS = {
             "decision_event_id",
         }
     ),
+    EVENT_ASSIGNMENT_DAYS_CANCELLED: CANCELLATION_PAYLOAD_KEYS,
 }
 
 ERROR_TIMEOUT = "timeout"

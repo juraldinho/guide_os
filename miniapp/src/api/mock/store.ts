@@ -24,6 +24,8 @@ import type {
   GuideOperatorAssignment,
   GuideOperatorAssignmentDetail,
   GuideOperatorAssignmentLists,
+  GuideOperatorCancelDaysInput,
+  GuideOperatorCancelDaysResult,
   GuideOperatorAssignmentVersion,
   GuideOperatorChangeSummaryItem,
   GuideOperatorDecisionInput,
@@ -933,6 +935,8 @@ function cloneGuideOperatorDetail(
   detail: GuideOperatorAssignmentDetail,
 ): GuideOperatorAssignmentDetail {
   return {
+    ...(detail.cancellations ? { cancellations: structuredClone(detail.cancellations) } : {}),
+    ...(detail.cancellationEnabled ? { cancellationEnabled: true } : {}),
     assignment: cloneGuideOperatorAssignment(detail.assignment),
     workingPackage: structuredClone(detail.workingPackage),
     conflictDates: [...detail.conflictDates],
@@ -1560,6 +1564,39 @@ export const mockClient: GuideOsClient = {
     };
     guideOperatorDecisions.set(input.decisionEventId, result);
     return { ...result };
+  },
+
+  async cancelGuideOperatorDays(
+    id: string,
+    input: GuideOperatorCancelDaysInput,
+  ): Promise<GuideOperatorCancelDaysResult> {
+    const detail = guideOperatorDetails[id];
+    if (!detail || detail.assignment.status !== 'accepted' || !detail.cancellationEnabled) {
+      throw new ApiError('not_found', 'Назначение не найдено.', 404);
+    }
+    const days = (Array.isArray(detail.workingPackage.days) ? detail.workingPackage.days : []) as Array<
+      Record<string, unknown>
+    >;
+    const removed = days.filter((day) => input.whole || input.dayIds.includes(String(day.tour_day_id)));
+    const whole = input.whole || removed.length === days.length;
+    const cancelledAt = utcNow();
+    detail.cancellations = [
+      ...(detail.cancellations ?? []),
+      {
+        actor: 'guide',
+        reason: input.reason,
+        whole,
+        days: removed.map((day) => ({ tourDayId: String(day.tour_day_id), date: String(day.date) })),
+        cancelledAt,
+      },
+    ];
+    if (whole) {
+      detail.assignment = { ...detail.assignment, status: 'cancelled', cancelledAt, projectionTourId: null };
+      detail.cancellationEnabled = false;
+    } else {
+      detail.workingPackage = { ...detail.workingPackage, days: days.filter((day) => !removed.includes(day)) };
+    }
+    return { assignmentId: id, status: detail.assignment.status, whole, replayed: false };
   },
 
   async acknowledgeGuideOperatorVersion(

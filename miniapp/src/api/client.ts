@@ -22,6 +22,8 @@ import type {
   GuideOperatorAssignment,
   GuideOperatorAssignmentDetail,
   GuideOperatorAssignmentLists,
+  GuideOperatorCancelDaysInput,
+  GuideOperatorCancelDaysResult,
   GuideOperatorDecisionInput,
   GuideOperatorDecisionResult,
   GuideOperatorCriticalDecisionInput,
@@ -106,6 +108,10 @@ export interface GuideOsClient {
     id: string,
     input: GuideOperatorDecisionInput,
   ): Promise<GuideOperatorDecisionResult>;
+  cancelGuideOperatorDays(
+    id: string,
+    input: GuideOperatorCancelDaysInput,
+  ): Promise<GuideOperatorCancelDaysResult>;
   acknowledgeGuideOperatorVersion(
     id: string,
     input: GuideOperatorVersionAcknowledgeInput,

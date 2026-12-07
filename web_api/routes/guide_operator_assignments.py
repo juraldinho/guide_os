@@ -12,6 +12,11 @@ from uuid import UUID
 from aiohttp import web
 
 from database.queries import get_guide_os_id
+from services.guide_operator_cancellation_service import (
+    cancel_by_guide,
+    cancellation_enabled,
+    list_cancellations,
+)
 from services.guide_operator_assignment_service import (
     AssignmentConflictError,
     AssignmentNotActionableError,
@@ -199,6 +204,18 @@ def _session_guide_os_id(
     return rid, user_id, guide_os_id, None
 
 
+_MSG_CANCEL_OFF = "Отмена дней пока недоступна."
+_CANCEL_MESSAGES = {
+    "reason_required": "Напишите причину отмены (хотя бы одно слово).",
+    "no_days": "Выберите хотя бы один день.",
+    "day_not_in_force": "Некоторые выбранные дни уже отменены.",
+    "unknown_day": "Выбранный день не относится к этому туру.",
+    "whole_cancellation_only": "Этот тур можно отменить только целиком.",
+    "pending_critical_version": "Сначала ответьте на изменения оператора.",
+    "day_has_payment": "Сначала снимите отметку об оплате с выбранного дня.",
+}
+
+
 def _map_service_error(
     exc: GuideOperatorAssignmentError,
     rid: str,
@@ -383,8 +400,27 @@ def register_guide_operator_assignment_routes(app: web.Application) -> None:
             detail = build_assignment_detail_for_guide(guide_os_id, assignment_id)
         except GuideOperatorAssignmentError as exc:
             return _map_service_error(exc, rid)
+        extra: dict[str, Any] = {}
+        cancellations = list_cancellations(assignment_id)
+        if cancellations:
+            extra["cancellations"] = [
+                {
+                    "actor": row["actor"],
+                    "reason": row["reason"],
+                    "whole": row["whole"],
+                    "days": [
+                        {"tourDayId": day["tour_day_id"], "date": day["date"]}
+                        for day in row["days"]
+                    ],
+                    "cancelledAt": row["cancelled_at"],
+                }
+                for row in cancellations
+            ]
+        if cancellation_enabled() and detail["assignment"]["status"] == "accepted":
+            extra["cancellationEnabled"] = True
         return success_response(
             {
+                **extra,
                 "assignment": _assignment_to_api(detail["assignment"]),
                 "workingPackage": detail["working_package"],
                 "conflictDates": detail["conflict_dates"],
@@ -442,6 +478,48 @@ def register_guide_operator_assignment_routes(app: web.Application) -> None:
         except GuideOperatorAssignmentError as exc:
             return _map_service_error(exc, rid)
         return success_response(_decision_to_api(result), rid)
+
+    async def cancel_days_handler(request: web.Request) -> web.Response:
+        rid, _user_id, guide_os_id, failure = _session_guide_os_id(request)
+        if failure is not None:
+            return failure
+        assert guide_os_id is not None
+        if not cancellation_enabled():
+            return error_response("integration_unavailable", _MSG_CANCEL_OFF, rid, 503)
+        assignment_id = _parse_assignment_id(request.match_info["assignmentId"])
+        if assignment_id is None:
+            return error_response("not_found", _MSG_NOT_FOUND, rid, 404)
+        try:
+            data = await read_json_body(request, request.app["max_body_bytes"])
+        except (ValueError, TypeError):
+            data = None
+        if not isinstance(data, dict):
+            return error_response("validation_error", _MSG_VALIDATION, rid, 400)
+        try:
+            result = cancel_by_guide(
+                guide_os_id,
+                assignment_id,
+                event_id=data.get("decisionEventId"),
+                day_ids=data.get("dayIds", []),
+                whole=data.get("whole", False),
+                reason=data.get("reason"),
+            )
+        except GuideOperatorAssignmentError as exc:
+            code = exc.details.get("code") if isinstance(exc.details, dict) else None
+            if code in _CANCEL_MESSAGES:
+                return error_response(
+                    "validation_error", _CANCEL_MESSAGES[code], rid, 400, details=exc.details
+                )
+            return _map_service_error(exc, rid)
+        return success_response(
+            {
+                "assignmentId": result["assignment_id"],
+                "status": result["status"],
+                "whole": result["whole"],
+                "replayed": result["replayed"],
+            },
+            rid,
+        )
 
     async def acknowledge_version_handler(request: web.Request) -> web.Response:
         rid, _user_id, guide_os_id, failure = _session_guide_os_id(request)
@@ -528,6 +606,10 @@ def register_guide_operator_assignment_routes(app: web.Application) -> None:
     app.router.add_get(
         "/app/v1/guide-operator/assignments/{assignmentId}",
         get_assignment_handler,
+    )
+    app.router.add_post(
+        "/app/v1/guide-operator/assignments/{assignmentId}/cancel-days",
+        cancel_days_handler,
     )
     app.router.add_post(
         "/app/v1/guide-operator/assignments/{assignmentId}/accept",

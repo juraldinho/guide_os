@@ -499,7 +499,31 @@ export interface GuideOperatorPendingCriticalVersion {
   conflictDates: string[];
 }
 
+export interface GuideOperatorCancellation {
+  actor: 'guide' | 'operator';
+  reason: string;
+  whole: boolean;
+  days: { tourDayId: string; date: string }[];
+  cancelledAt: string;
+}
+
+export interface GuideOperatorCancelDaysInput {
+  decisionEventId: string;
+  whole: boolean;
+  dayIds: string[];
+  reason: string;
+}
+
+export interface GuideOperatorCancelDaysResult {
+  assignmentId: string;
+  status: GuideOperatorAssignmentStatus;
+  whole: boolean;
+  replayed: boolean;
+}
+
 export interface GuideOperatorAssignmentDetail {
+  cancellations?: GuideOperatorCancellation[];
+  cancellationEnabled?: boolean;
   assignment: GuideOperatorAssignment;
   workingPackage: Record<string, unknown>;
   conflictDates: string[];

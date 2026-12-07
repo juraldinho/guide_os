@@ -26,6 +26,7 @@ from database.queries import (
     get_guide_operator_assignment_version,
     is_guide_operator_guide_notification_current,
 )
+from services.guide_operator_cancellation_service import list_cancellations
 from services.guide_operator_notification_delivery_settings import (
     GuideOperatorNotificationDeliveryConfigurationError,
     GuideOperatorNotificationDeliverySettings,
@@ -256,6 +257,14 @@ def assignment_notification_content(row: dict[str, Any], public_url: str) -> tup
     """Read the immutable snapshot only after binding the notification to its guide."""
     kind = row["notification_type"]
     text = render_notification_text(kind, row["company_name"])
+    if kind == "assignment_cancellation" and any(
+        item["event_id"] == row.get("source_event_id") and not item["whole"]
+        for item in list_cancellations(row.get("assignment_id") or "")
+    ):
+        text = (
+            f"Оператор {row['company_name'].strip()} отменил часть дней тура. "
+            "Откройте Guide Operator."
+        )
     if not row.get("assignment_id"):
         return text, public_url, BUTTON_TEXT
     assignment = get_assignment_projection_for_guide(row["guide_os_id"], row["assignment_id"])

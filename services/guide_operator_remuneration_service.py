@@ -5,6 +5,7 @@ import sqlite3
 from typing import Any, NoReturn
 
 from services.guide_operator_assignment_service import AssignmentValidationError
+from services.guide_operator_cancellation_service import cancelled_day_ids, without_days
 
 MAX_USD = 9007199254740991
 
@@ -85,6 +86,9 @@ def validate_effective(
     scope: list[tuple[str, str]],
 ) -> None:
     """Existing agreement must match its active immutable snapshot before any change."""
+    removed = cancelled_day_ids(conn, assignment["assignment_id"])
+    package = without_days(package, removed)
+    scope = [item for item in scope if item[0] not in removed]
     value = validate_remuneration(package, scope)
     assignment_id = assignment["assignment_id"]
     active = assignment["active_version_number"]
@@ -111,6 +115,22 @@ def validate_effective(
         "ORDER BY version_number DESC LIMIT 1",
         (assignment_id, active),
     ).fetchone()
+    totals = (total, unknown)
+    if header is not None and removed:
+        # The header was agreed before or after the cancellation; both stay immutable.
+        source = conn.execute(
+            "SELECT working_package_json FROM guide_operator_assignment_versions "
+            "WHERE assignment_id=? AND version_number=?",
+            (assignment_id, header["version_number"]),
+        ).fetchone()
+        if source is None:
+            _fail()
+        agreed = json.loads(source["working_package_json"])
+        _, full_total, full_unknown = validate_remuneration(
+            agreed, [(d["tour_day_id"], d["date"]) for d in agreed["days"]]
+        )
+        if (header["known_total_usd"], header["unknown_day_count"]) == (full_total, full_unknown):
+            totals = (full_total, full_unknown)
     if (
         header is None
         or any(
@@ -119,8 +139,8 @@ def validate_effective(
         )
         or (
             header["default_daily_usd"] != money["default_daily_usd"]
-            or header["known_total_usd"] != total
-            or header["unknown_day_count"] != unknown
+            or header["known_total_usd"] != totals[0]
+            or header["unknown_day_count"] != totals[1]
         )
     ):
         _fail()
@@ -146,7 +166,7 @@ def validate_effective(
             if rejection is not None:
                 continue  # Proposed rejected money never became effective.
         try:
-            retained = json.loads(version["working_package_json"])
+            retained = without_days(json.loads(version["working_package_json"]), removed)
             retained_scope = [(d["tour_day_id"], d["date"]) for d in retained["days"]]
             validate_remuneration(retained, retained_scope)
             if (

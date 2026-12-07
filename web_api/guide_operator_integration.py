@@ -24,6 +24,11 @@ from database.queries import (
     get_guide_operator_offer_inbox,
     get_guide_operator_version_inbox,
 )
+from services.guide_operator_cancellation_service import (
+    EVENT_ASSIGNMENT_DAYS_CANCELLED,
+    apply_operator_cancellation,
+    cancellation_enabled,
+)
 from services.guide_operator_assignment_service import (
     AssignmentCancellationIntake,
     AssignmentLifecycleIntake,
@@ -650,6 +655,39 @@ def create_guide_operator_integration_app(
             replayed=result.replayed,
         )
 
+    async def days_cancelled_handler(request: web.Request) -> web.Response:
+        rid, failure = await _prepare(request, expected_scope=SCOPE_CANCELLATIONS_WRITE)
+        if failure is not None:
+            return failure
+        if not cancellation_enabled():
+            # 503 keeps the sender's event pending until this side is switched on.
+            return error_response("integration_unavailable", _MSG_NOT_ACTIONABLE, rid, 503)
+        assignment_id = _parse_path_id(request.match_info.get("assignmentId", ""))
+        if assignment_id is None:
+            return error_response("validation_error", _MSG_INVALID, rid, 400)
+        try:
+            envelope = await _read_envelope(request)
+        except (ValueError, UnicodeError, json.JSONDecodeError, web.HTTPRequestEntityTooLarge):
+            return error_response("invalid_request", _MSG_INVALID, rid, 400)
+        if envelope["event_type"] != EVENT_ASSIGNMENT_DAYS_CANCELLED:
+            return error_response("invalid_request", _MSG_INVALID, rid, 400)
+        try:
+            result = apply_operator_cancellation(
+                event_id=envelope["event_id"],
+                assignment_id=assignment_id,
+                payload=envelope["payload"],
+            )
+        except GuideOperatorAssignmentError as exc:
+            return _map_assignment_error(exc, rid)
+        except TypeError:
+            return error_response("validation_error", _MSG_VALIDATION, rid, 400)
+        return _applied_response(
+            rid=rid,
+            event_id=envelope["event_id"],
+            event_type=envelope["event_type"],
+            replayed=result["replayed"],
+        )
+
     async def _lifecycle_handler(
         request: web.Request, *, expected_event_type: str
     ) -> web.Response:
@@ -923,6 +961,10 @@ def create_guide_operator_integration_app(
     app.router.add_post(
         "/integration/v1/assignments/{assignmentId}/cancelled",
         cancelled_handler,
+    )
+    app.router.add_post(
+        "/integration/v1/assignments/{assignmentId}/days-cancelled",
+        days_cancelled_handler,
     )
     app.router.add_post(
         "/integration/v1/assignments/{assignmentId}/withdrawn",

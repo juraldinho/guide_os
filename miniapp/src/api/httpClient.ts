@@ -31,6 +31,8 @@ import type {
   GuideOperatorAssignment,
   GuideOperatorAssignmentDetail,
   GuideOperatorAssignmentLists,
+  GuideOperatorCancelDaysInput,
+  GuideOperatorCancelDaysResult,
   GuideOperatorDecisionInput,
   GuideOperatorDecisionResult,
   GuideOperatorCriticalDecisionInput,
@@ -735,6 +737,17 @@ export function createHttpClient(): GuideOsClient {
           method: 'POST',
           headers: { 'Idempotency-Key': input.decisionEventId },
           body: JSON.stringify({ decisionEventId: input.decisionEventId }),
+        },
+      );
+    },
+
+    async cancelGuideOperatorDays(id: string, input: GuideOperatorCancelDaysInput) {
+      return apiRequest<GuideOperatorCancelDaysResult>(
+        `/app/v1/guide-operator/assignments/${encodeURIComponent(id)}/cancel-days`,
+        {
+          method: 'POST',
+          headers: { 'Idempotency-Key': input.decisionEventId },
+          body: JSON.stringify(input),
         },
       );
     },
