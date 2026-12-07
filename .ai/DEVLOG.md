@@ -1,5 +1,16 @@
 # Guide OS — Development Log
 
+## 2026-12-07 — production: назначения с выбранными днями и вознаграждения
+
+- Было: `926a816` (server `de457b6b`, Mini App `708f11ea`).
+- Сначала выпущен staging-коммит `2f8871b` (`ef50a712`, `9d450e39`), затем включены `GUIDE_OS_GUIDE_OPERATOR_ASSIGNMENT_EXPLICIT_DAYS_V2_RECEIVE_ENABLED`, `..._ASSIGNMENT_REMUNERATION_V1_RECEIVE_ENABLED`, `..._EXPLICIT_DAYS_RETURN_ENABLED` (`a9f8e8cf`). При первом запуске `a9f8e8cf` один компонент остановился; сервис перезапустился сам, причина не установлена.
+- В `2f8871b` не оказалось доработок Stage 5B (`3153b55`: уведомления, ответы, вознаграждение в доходах): staging получил их 2026-11-13 и потерял 2026-11-28 при выкладке ветки Google Calendar.
+- Объединение `1d613bb` выпущено: server `a44d95c6`, Mini App `ae82223b`. Pytest 3137 passed / 13 skipped, Mini App 577 passed (один тест отчётов один раз упал и не повторился), CI на GitHub зелёный.
+- База: изменения только добавляющие; обновление и откат схемы проверены на копии production-данных (`2f8871b`). Копии: `/data/production-backups/guide_os-before-v2-20261207T*.db`, локальная копия у владельца.
+- Проверено: пробное предложение — уведомление доставлено, принято в Mini App, ответ доставлен в Guide Operator, 12 из 12 дней. Выбор части дней на production не проверялся.
+- Откат: на `2f8871b` — `a9f8e8cf` / `9d450e39`; на прежнюю версию — `de457b6b` / `708f11ea` (после появления назначений v2 рискованно: старый код их не понимает).
+- Открыто: сервисы Railway привязаны к `codex/telegram-assignment-links` (пересборка вернёт старый код); на staging доработок Stage 5B по-прежнему нет.
+
 ## 2026-10-29 — production reminder links; release docs synchronized
 
 Docs-only validation: environment-documentation guard **1 passed**; relative links in **28** updated Markdown files are valid; `git diff --check` clean. No application/runtime changes in this documentation task.
