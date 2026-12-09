@@ -213,3 +213,39 @@ def test_misbound_foreign_calendar_row_is_redacted_and_legacy_repair_stays_close
             ),
         )
     assert dump() == before
+
+
+def test_partial_cancellation_leaves_only_remaining_days_in_scope_and_projections():
+    from services import guide_operator_cancellation_service as cancellation
+
+    f = seed()
+    apply(f)
+    first, second = (day["tour_day_id"] for day in f[2]["days"])
+    before = get_local_assignment_v2(f[0], f[1])
+    assert [d["tour_day_id"] for d in before["active_days"]] == [first, second]
+    cancellation.cancel_by_guide(
+        f[0], f[1], event_id=str(uuid4()), day_ids=[first], whole=False, reason="Заболел"
+    )
+    after = get_local_assignment_v2(f[0], f[1])
+    assert after["status"] == "accepted" and after["state_issues"] == []
+    assert after["active_version_number"] == before["active_version_number"]
+    assert [d["tour_day_id"] for d in after["active_days"]] == [second]
+    assert [p["tour_day_id"] for p in after["projections"]] == [second]
+    assert after["fingerprint"] != before["fingerprint"]
+    validate_snapshot(after, f[0])
+
+
+def test_whole_cancellation_gives_an_empty_valid_scope_and_no_projection():
+    from services import guide_operator_cancellation_service as cancellation
+
+    f = seed()
+    apply(f)
+    days = [day["tour_day_id"] for day in f[2]["days"]]
+    cancellation.cancel_by_guide(
+        f[0], f[1], event_id=str(uuid4()), day_ids=[], whole=True, reason="Заболел"
+    )
+    snapshot = get_local_assignment_v2(f[0], f[1])
+    assert snapshot["cancelled"] is True and snapshot["state_issues"] == []
+    assert snapshot["active_days"] == [] and snapshot["projections"] == []
+    assert days  # the version still holds the agreed days; only the scope in force is empty
+    validate_snapshot(snapshot, f[0])

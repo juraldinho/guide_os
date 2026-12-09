@@ -312,7 +312,14 @@ def _assignment_snapshot_v2(conn, row: dict[str, Any]) -> dict[str, Any]:
             package = None
         versions.append({"version_number": version["version_number"], "package": package})
     state = {**row, "source_service": SOURCE_GUIDE_OPERATOR}
-    result = snapshot_base(state, versions, row["projection_mode"])
+    from services.guide_operator_cancellation_service import cancelled_day_ids
+
+    removed = (
+        cancelled_day_ids(conn, row["assignment_id"])
+        if row["projection_mode"] == "explicit_days"
+        else set()
+    )
+    result = snapshot_base(state, versions, row["projection_mode"], removed)
     links = [
         dict(link)
         for link in conn.execute(

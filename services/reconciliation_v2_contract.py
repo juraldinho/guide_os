@@ -192,6 +192,7 @@ def validate_snapshot(raw: Any, guide_os_id: str | None = None) -> dict[str, Any
             raw["projection_mode"] == "explicit_days"
             and raw["active_version_number"] is not None
             and not days
+            and raw["status"] != "cancelled"
         ):
             raise SnapshotContractError("malformed_days")
         if any(
@@ -240,9 +241,16 @@ def validate_snapshot(raw: Any, guide_os_id: str | None = None) -> dict[str, Any
 
 
 def snapshot_base(
-    state: dict[str, Any], versions: list[dict[str, Any]], mode: str
+    state: dict[str, Any],
+    versions: list[dict[str, Any]],
+    mode: str,
+    cancelled_day_ids: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Derive scope exclusively from the immutable active snapshot, never proposed rows."""
+    """Derive scope exclusively from the immutable active snapshot, never proposed rows.
+
+    Versions are never rewritten, so days cancelled later are subtracted afterwards: the
+    scope is checked against the whole version and ``active_days`` lists days still in force.
+    """
     issues: list[str] = []
     numbers = sorted(v["version_number"] for v in versions)
     latest = max(numbers, default=0)
@@ -312,14 +320,21 @@ def snapshot_base(
             ):
                 raise SnapshotContractError("malformed_active_scope")
             dates = sorted(d["date"] for d in days)
+            # The row of Guide OS narrows to the days in force after a cancellation while the
+            # operator row keeps the agreed range: both are the same agreement.
+            in_force = sorted(d["date"] for d in days if d["tour_day_id"] not in cancelled_day_ids)
+            ranges = {(dates[0], dates[-1])}
+            if in_force:
+                ranges.add((in_force[0], in_force[-1]))
+            # With every day cancelled the row keeps whatever range it had last.
+            nothing_left = not in_force and bool(cancelled_day_ids)
             if (
                 scope["start_date"] != dates[0]
                 or scope["end_date"] != dates[-1]
-                or state["start_date"] != dates[0]
-                or state["end_date"] != dates[-1]
+                or (not nothing_left and (state["start_date"], state["end_date"]) not in ranges)
             ):
                 raise SnapshotContractError("scope_state_mismatch")
-            result["active_days"] = days
+            result["active_days"] = [d for d in days if d["tour_day_id"] not in cancelled_day_ids]
         except SnapshotContractError as exc:
             issues.append(str(exc))
         except (KeyError, TypeError, ValueError):
