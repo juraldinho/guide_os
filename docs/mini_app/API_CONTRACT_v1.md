@@ -1125,3 +1125,36 @@ because frontend is unchanged. Historical parallel reports-test limitation remai
   `guide_operator_remuneration_effective` (`state='active'`, accepted assignment,
   session user's `guide_os_id`). Pending/rejected critical packages, offers,
   cancelled or removed days are never counted; their history rows stay stored.
+
+## Guide Operator — calendar access (GC-2B, local implementation, 2026-12-09)
+
+The guide decides, per confirmed company connection and calendar month, whether
+that company may see which days are busy (Guide Operator reads it through the
+integration endpoint `calendar-mask`, GC-2A). Nothing is open by default. Identity
+comes only from the Mini App session; the client addresses a company by the
+**connection id** that belongs to the session guide and never sends `guide_os_id`
+or `company_id`. Both routes send `Cache-Control: no-store`. Grants are written only
+by the GC-2A `set_calendar_grants` service (confirmed connection, valid `YYYY-MM`,
+no past months, at most 24 months per call, idempotent).
+
+`GET /app/v1/guide-operator/calendar-access` →
+`{ "connections": [{ "connectionId", "companyName", "grantedMonths": ["2026-12"] }],
+"currentMonth": "2026-12", "maxMonths": 12 }`. One entry per company: its current
+confirmed connection (invited, declined, disconnected and superseded connections are
+omitted). `currentMonth` is the Asia/Tashkent month; clients do not compute business time.
+
+`PUT /app/v1/guide-operator/connections/{connectionId}/calendar-access` with exact
+keys `{ "grantMonths": [...], "revokeMonths": [...] }` (either may be omitted, at
+least one required, both lists of `YYYY-MM`) → `{ "connectionId", "grantedMonths" }`.
+Revocation takes effect on the company's next read. Errors use the standard envelope
+with Russian messages: `validation_error` 400 (bad month, past month, overlap,
+more than 24 months, extra keys such as `guide_os_id`/`companyId`); `not_found` 404,
+identical for a foreign, unknown, unconfirmed or superseded connection.
+
+Mini App: block «Доступ к календарю» under «Подключения к операторам» in the Guide
+Operator tab, one per confirmed connection: 12 months from `currentMonth`, each an
+`role="switch"` named «Месяц Год — Компания», all off by default. A toggle is applied
+immediately (optimistic update, disabled while in flight, rollback with a Russian
+message on failure). The text states that the company sees only busy days, never
+tours, places, clients or money, and never that a day is free. Shown only where the
+Guide Operator tab already exists; no new feature flag.

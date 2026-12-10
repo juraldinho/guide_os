@@ -604,3 +604,27 @@ export interface GuideOperatorConnectionDecisionResult {
   decisionEventId: string;
   replayed: boolean;
 }
+
+export interface GuideOperatorCalendarAccessConnection {
+  connectionId: string;
+  companyName: string;
+  /** Guide-opened months (YYYY-MM) for this confirmed connection. */
+  grantedMonths: string[];
+}
+
+export interface GuideOperatorCalendarAccess {
+  connections: GuideOperatorCalendarAccessConnection[];
+  /** Current Asia/Tashkent month (YYYY-MM), computed by the server. */
+  currentMonth: string;
+  maxMonths: number;
+}
+
+export interface GuideOperatorCalendarAccessUpdateInput {
+  grantMonths: string[];
+  revokeMonths: string[];
+}
+
+export interface GuideOperatorCalendarAccessUpdateResult {
+  connectionId: string;
+  grantedMonths: string[];
+}

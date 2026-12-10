@@ -34,6 +34,9 @@ import type {
   GuideOperatorCriticalDecisionResult,
   GuideOperatorVersionAcknowledgeInput,
   GuideOperatorVersionAcknowledgeResult,
+  GuideOperatorCalendarAccess,
+  GuideOperatorCalendarAccessUpdateInput,
+  GuideOperatorCalendarAccessUpdateResult,
   GuideOperatorConnection,
   GuideOperatorConnectionDecisionInput,
   GuideOperatorConnectionDecisionResult,
@@ -912,6 +915,9 @@ let guideOperatorDetails: Record<string, GuideOperatorAssignmentDetail> = Object
   ]),
 );
 const guideOperatorDecisions = new Map<string, GuideOperatorDecisionResult>();
+// GC-2B: months the guide opened per confirmed connection id (default: none).
+const guideOperatorCalendarGrants = new Map<string, Set<string>>();
+
 const guideOperatorConnectionDecisions = new Map<
   string,
   GuideOperatorConnectionDecisionResult
@@ -1732,6 +1738,50 @@ export const mockClient: GuideOsClient = {
   ): Promise<GuideOperatorConnectionDecisionResult> {
     return decideMockConnection(id, input, 'decline');
   },
+
+  async getGuideOperatorCalendarAccess(): Promise<GuideOperatorCalendarAccess> {
+    return {
+      connections: guideOperatorConnections
+        .filter((row) => row.status === 'confirmed')
+        .map((row) => ({
+          connectionId: row.id,
+          companyName: row.companyName,
+          grantedMonths: [...(guideOperatorCalendarGrants.get(row.id) ?? [])].sort(),
+        })),
+      currentMonth: MOCK_TODAY.slice(0, 7),
+      maxMonths: 12,
+    };
+  },
+
+  async updateGuideOperatorCalendarAccess(
+    connectionId: string,
+    input: GuideOperatorCalendarAccessUpdateInput,
+  ): Promise<GuideOperatorCalendarAccessUpdateResult> {
+    const connection = guideOperatorConnections.find((row) => row.id === connectionId);
+    if (!connection || connection.status !== 'confirmed') {
+      throw new ApiError('not_found', 'Подключение не найдено.', 404);
+    }
+    const current = MOCK_TODAY.slice(0, 7);
+    const all = [...input.grantMonths, ...input.revokeMonths];
+    if (
+      all.some((month) => !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) ||
+      input.grantMonths.some((month) => input.revokeMonths.includes(month))
+    ) {
+      throw new ApiError(
+        'validation_error',
+        'Месяц должен быть в формате ГГГГ-ММ, без повторов и пересечений.',
+        400,
+      );
+    }
+    if (input.grantMonths.some((month) => month < current)) {
+      throw new ApiError('validation_error', 'Нельзя открыть прошедший месяц.', 400);
+    }
+    const granted = new Set(guideOperatorCalendarGrants.get(connectionId) ?? []);
+    input.grantMonths.forEach((month) => granted.add(month));
+    input.revokeMonths.forEach((month) => granted.delete(month));
+    guideOperatorCalendarGrants.set(connectionId, granted);
+    return { connectionId, grantedMonths: [...granted].sort() };
+  },
 };
 
 function decideMockConnection(
@@ -1995,6 +2045,7 @@ export function __resetMockStore() {
   );
   guideOperatorDecisions.clear();
   guideOperatorConnectionDecisions.clear();
+  guideOperatorCalendarGrants.clear();
   guideOperatorCriticalDecisions.clear();
   guideOperatorCriticalDecisionsByAssignmentVersion.clear();
   guideOperatorVersionAcks.clear();

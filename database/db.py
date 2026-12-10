@@ -1035,6 +1035,26 @@ def _init_db_schema(conn: sqlite3.Connection) -> None:
     )
     """)
 
+    # GC-2A: per-company, per-month guide consent to share busy days. A grant is
+    # bound to the confirmed connection_id it was given under, so it never
+    # survives disconnect -> decline -> reconnect (a new invitation is a new
+    # connection_id).
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS guide_operator_calendar_grants (
+        guide_os_id TEXT NOT NULL,
+        company_id TEXT NOT NULL,
+        month TEXT NOT NULL CHECK(length(month) = 7),
+        connection_id TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (guide_os_id, company_id, month),
+        FOREIGN KEY (connection_id)
+            REFERENCES guide_operator_connections(connection_id)
+    )
+    """)
+
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS guide_operator_offer_inbox (
         event_id TEXT PRIMARY KEY,

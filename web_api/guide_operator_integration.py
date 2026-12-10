@@ -64,6 +64,10 @@ from services.guide_operator_connection_service import (
     receive_connection_disconnect,
     receive_connection_invitation,
 )
+from services.guide_operator_calendar_access_service import (
+    calendar_mask_for_operator,
+    require_confirmed_calendar_connection,
+)
 from services.guide_operator_discovery_service import (
     GuideOperatorDiscoveryNotFoundError,
     GuideOperatorDiscoveryValidationError,
@@ -96,6 +100,7 @@ from services.guide_operator_service_auth_settings import (
 )
 from services.guide_operator_service_jwt import (
     SCOPE_AVAILABILITY_READ,
+    SCOPE_CALENDAR_READ,
     SCOPE_CANCELLATIONS_WRITE,
     SCOPE_CONNECTIONS_WRITE,
     SCOPE_OFFERS_WRITE,
@@ -135,7 +140,13 @@ _DISCOVERY_BODY_KEYS = (
     frozenset({"guide_os_id"}),
     frozenset({"telegram_id"}),
 )
-_AVAILABILITY_BODY_KEYS = frozenset({"start_date", "end_date"})
+# company_id is optional (deprecated legacy form without it; GC-2A / D8).
+_AVAILABILITY_BODY_KEYS = (
+    frozenset({"start_date", "end_date"}),
+    frozenset({"start_date", "end_date", "company_id"}),
+)
+_MSG_CALENDAR_MASK = "Invalid calendar request"
+_CALENDAR_MASK_BODY_KEYS = frozenset({"company_id", "from_month", "to_month"})
 _REPAIR_BODY_KEYS = frozenset(
     {
         "repair_request_id",
@@ -806,6 +817,16 @@ def create_guide_operator_integration_app(
             )
         except (ValueError, UnicodeError, json.JSONDecodeError, web.HTTPRequestEntityTooLarge):
             return error_response("invalid_request", _MSG_AVAILABILITY, rid, 400)
+        if "company_id" in body:
+            company_id = _parse_path_id(body["company_id"])
+            if company_id is None:
+                return error_response("validation_error", _MSG_AVAILABILITY, rid, 400)
+            try:
+                require_confirmed_calendar_connection(guide_os_id, company_id)
+            except GuideOperatorDiscoveryNotFoundError:
+                return error_response("not_found", _MSG_NOT_FOUND, rid, 404)
+            except GuideOperatorDiscoveryValidationError:
+                return error_response("validation_error", _MSG_AVAILABILITY, rid, 400)
         try:
             result = guide_availability_for_operator(
                 guide_os_id,
@@ -823,6 +844,44 @@ def create_guide_operator_integration_app(
             },
             rid,
         )
+
+    async def calendar_mask_handler(request: web.Request) -> web.Response:
+        rid, failure = await _prepare(request, expected_scope=SCOPE_CALENDAR_READ)
+        if failure is not None:
+            return failure
+        guide_os_id = _parse_uuid4(request.match_info.get("guideOsId", ""))
+        if guide_os_id is None:
+            return error_response("validation_error", _MSG_CALENDAR_MASK, rid, 400)
+        try:
+            body = await _read_json_object(
+                request, allowed_keys=_CALENDAR_MASK_BODY_KEYS
+            )
+        except (ValueError, UnicodeError, json.JSONDecodeError, web.HTTPRequestEntityTooLarge):
+            return error_response("invalid_request", _MSG_CALENDAR_MASK, rid, 400)
+        company_id = _parse_path_id(body.get("company_id"))
+        if company_id is None:
+            return error_response("validation_error", _MSG_CALENDAR_MASK, rid, 400)
+        try:
+            result = calendar_mask_for_operator(
+                guide_os_id,
+                company_id,
+                body.get("from_month"),
+                body.get("to_month"),
+            )
+        except GuideOperatorDiscoveryValidationError:
+            return error_response("validation_error", _MSG_CALENDAR_MASK, rid, 400)
+        except GuideOperatorDiscoveryNotFoundError:
+            return error_response("not_found", _MSG_NOT_FOUND, rid, 404)
+        response = success_response(
+            {
+                "guideOsId": result["guide_os_id"],
+                "companyId": result["company_id"],
+                "months": result["months"],
+            },
+            rid,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     def _reconcile_query_ids(request: web.Request) -> list[str] | None:
         values = request.rel_url.query.getall("ids", [])
@@ -982,6 +1041,10 @@ def create_guide_operator_integration_app(
     app.router.add_post(
         "/integration/v1/guides/{guideOsId}/availability",
         availability_handler,
+    )
+    app.router.add_post(
+        "/integration/v1/guides/{guideOsId}/calendar-mask",
+        calendar_mask_handler,
     )
     app.router.add_get(
         "/integration/v1/reconcile/guides/{guideOsId}/connections",

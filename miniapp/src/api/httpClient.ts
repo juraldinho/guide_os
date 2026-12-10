@@ -39,6 +39,9 @@ import type {
   GuideOperatorCriticalDecisionResult,
   GuideOperatorVersionAcknowledgeInput,
   GuideOperatorVersionAcknowledgeResult,
+  GuideOperatorCalendarAccess,
+  GuideOperatorCalendarAccessUpdateInput,
+  GuideOperatorCalendarAccessUpdateResult,
   GuideOperatorConnection,
   GuideOperatorConnectionDecisionInput,
   GuideOperatorConnectionDecisionResult,
@@ -834,6 +837,28 @@ export function createHttpClient(): GuideOsClient {
           method: 'POST',
           headers: { 'Idempotency-Key': input.decisionEventId },
           body: JSON.stringify({ decisionEventId: input.decisionEventId }),
+        },
+      );
+    },
+
+    async getGuideOperatorCalendarAccess() {
+      return apiRequest<GuideOperatorCalendarAccess>(
+        '/app/v1/guide-operator/calendar-access',
+      );
+    },
+
+    async updateGuideOperatorCalendarAccess(
+      connectionId: string,
+      input: GuideOperatorCalendarAccessUpdateInput,
+    ) {
+      return apiRequest<GuideOperatorCalendarAccessUpdateResult>(
+        `/app/v1/guide-operator/connections/${encodeURIComponent(connectionId)}/calendar-access`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            grantMonths: input.grantMonths,
+            revokeMonths: input.revokeMonths,
+          }),
         },
       );
     },

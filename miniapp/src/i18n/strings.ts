@@ -28,6 +28,18 @@ export const t = {
   guideOperatorConnectionDeclinedToast: 'Приглашение отклонено',
   guideOperatorConnectionNotActionableError: 'Приглашение больше недоступно для ответа',
   guideOperatorConnectionExpiredError: 'Срок приглашения истёк',
+  guideOperatorCalendarAccessTitle: 'Доступ к календарю',
+  guideOperatorCalendarAccessIntro:
+    'Компания увидит только то, какие дни у вас заняты, — без туров, мест, клиентов и денег. Пока вы ничего не выберете, ничего не открыто. Закрыть месяц можно в любой момент: компания перестанет его видеть при следующем обращении.',
+  guideOperatorCalendarAccessLoading: 'Загрузка доступа к календарю…',
+  guideOperatorCalendarAccessEmpty:
+    'Нет подтверждённых подключений. Когда вы подтвердите приглашение оператора, здесь можно будет открыть ему месяцы календаря.',
+  guideOperatorCalendarAccessLoadError: 'Не удалось загрузить доступ к календарю.',
+  guideOperatorCalendarAccessRetry: 'Повторить',
+  guideOperatorCalendarAccessUpdateError: 'Не удалось изменить доступ. Попробуйте ещё раз.',
+  guideOperatorCalendarAccessGone: 'Подключение больше недоступно.',
+  guideOperatorCalendarAccessOpen: 'открыт',
+  guideOperatorCalendarAccessClosed: 'закрыт',
   guideOperatorPendingTitle: 'Ожидают ответа',
   guideOperatorUpcomingTitle: 'Предстоящие',
   guideOperatorInProgressTitle: 'В процессе',

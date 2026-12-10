@@ -12,6 +12,9 @@ from web_api.routes.entries import register_entries_routes
 from web_api.routes.guide_operator_assignments import (
     register_guide_operator_assignment_routes,
 )
+from web_api.routes.guide_operator_calendar_access import (
+    register_guide_operator_calendar_access_routes,
+)
 from web_api.routes.guide_operator_connections import (
     register_guide_operator_connection_routes,
 )
@@ -122,6 +125,7 @@ def register_miniapp_api_on_app(app: web.Application, settings: MiniAppApiSettin
     register_personal_commissions_routes(app)
     register_guide_operator_assignment_routes(app)
     register_guide_operator_connection_routes(app)
+    register_guide_operator_calendar_access_routes(app)
     register_guideshop_companies_routes(app)
     register_guideshop_visits_routes(app)
     register_guideshop_points_routes(app)

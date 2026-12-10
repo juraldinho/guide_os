@@ -56,6 +56,7 @@ SCOPE_OFFERS_WRITE = "guide-operator:offers:write"
 SCOPE_VERSIONS_WRITE = "guide-operator:versions:write"
 SCOPE_CANCELLATIONS_WRITE = "guide-operator:cancellations:write"
 SCOPE_AVAILABILITY_READ = "guide-operator:availability:read"
+SCOPE_CALENDAR_READ = "guide-operator:calendar:read"
 SCOPE_OPERATOR_RECONCILE = "guide-operator:reconcile"
 
 INBOUND_SCOPES = frozenset(
@@ -65,6 +66,7 @@ INBOUND_SCOPES = frozenset(
         SCOPE_VERSIONS_WRITE,
         SCOPE_CANCELLATIONS_WRITE,
         SCOPE_AVAILABILITY_READ,
+        SCOPE_CALENDAR_READ,
         SCOPE_OPERATOR_RECONCILE,
     }
 )

@@ -427,6 +427,47 @@ a { color: var(--color-action-primary); }
 .guide-operator-connection-badge.status-disconnected {
   color: #64748b;
 }
+.guide-operator-calendar-access {
+  margin-bottom: var(--space-md);
+}
+.guide-operator-calendar-access-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.go-calendar-access-months {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.go-calendar-access-month {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+}
+.go-calendar-access-switch {
+  min-width: 84px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-border, #cbd5e1) 80%, transparent);
+  background: color-mix(in srgb, var(--color-surface-2, #f1f5f9) 80%, transparent);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: #64748b;
+}
+.go-calendar-access-switch.is-on {
+  border-color: color-mix(in srgb, #15803d 45%, transparent);
+  background: color-mix(in srgb, #15803d 12%, transparent);
+  color: #166534;
+}
+.go-calendar-access-switch:disabled {
+  opacity: 0.6;
+}
 .guide-operator-connection-actions {
   display: flex;
   flex-wrap: wrap;

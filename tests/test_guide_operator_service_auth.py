@@ -588,6 +588,7 @@ def test_all_inbound_and_outbound_scopes_are_exact() -> None:
         "guide-operator:versions:write",
         "guide-operator:cancellations:write",
         "guide-operator:availability:read",
+        "guide-operator:calendar:read",
         "guide-operator:reconcile",
     }
     assert OUTBOUND_SCOPES == {

@@ -30,6 +30,9 @@ import type {
   GuideOperatorCriticalDecisionResult,
   GuideOperatorVersionAcknowledgeInput,
   GuideOperatorVersionAcknowledgeResult,
+  GuideOperatorCalendarAccess,
+  GuideOperatorCalendarAccessUpdateInput,
+  GuideOperatorCalendarAccessUpdateResult,
   GuideOperatorConnection,
   GuideOperatorConnectionDecisionInput,
   GuideOperatorConnectionDecisionResult,
@@ -133,4 +136,9 @@ export interface GuideOsClient {
     id: string,
     input: GuideOperatorConnectionDecisionInput,
   ): Promise<GuideOperatorConnectionDecisionResult>;
+  getGuideOperatorCalendarAccess(): Promise<GuideOperatorCalendarAccess>;
+  updateGuideOperatorCalendarAccess(
+    connectionId: string,
+    input: GuideOperatorCalendarAccessUpdateInput,
+  ): Promise<GuideOperatorCalendarAccessUpdateResult>;
 }

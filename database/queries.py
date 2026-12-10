@@ -2484,6 +2484,121 @@ def get_guide_operator_connection_decision(connection_id: str) -> dict | None:
     return dict(row) if row else None
 
 
+# --- GC-2A: guide-controlled calendar grants (busy-day sharing per company/month)
+
+
+def _latest_confirmed_connection_sql(conn, guide_os_id: str, company_id: str):
+    return conn.execute(
+        """
+        SELECT *
+        FROM guide_operator_connections
+        WHERE guide_os_id = ? AND company_id = ? AND status = 'confirmed'
+        ORDER BY COALESCE(decided_at, invited_at) DESC, invited_at DESC,
+                 connection_id ASC
+        LIMIT 1
+        """,
+        (guide_os_id, company_id),
+    ).fetchone()
+
+
+def get_latest_confirmed_guide_operator_connection(
+    guide_os_id: str, company_id: str, *, conn=None
+) -> dict | None:
+    """Newest confirmed (guide, company) connection, or None (fail closed)."""
+    own_connection = conn is None
+    if own_connection:
+        ensure_db_ready()
+        conn = get_connection()
+    try:
+        row = _latest_confirmed_connection_sql(conn, guide_os_id, company_id)
+    finally:
+        if own_connection:
+            conn.close()
+    return dict(row) if row else None
+
+
+def apply_guide_operator_calendar_grants(
+    conn,
+    *,
+    guide_os_id: str,
+    company_id: str,
+    connection_id: str,
+    grant_months: list[str],
+    revoke_months: list[str],
+    now: str,
+) -> None:
+    """Upsert/revoke month grants inside the caller's write transaction."""
+    for month in grant_months:
+        conn.execute(
+            """
+            INSERT INTO guide_operator_calendar_grants (
+                guide_os_id, company_id, month, connection_id,
+                granted_at, revoked_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+            ON CONFLICT(guide_os_id, company_id, month) DO UPDATE SET
+                granted_at = CASE
+                    WHEN revoked_at IS NULL
+                         AND connection_id = excluded.connection_id
+                    THEN granted_at ELSE excluded.granted_at END,
+                connection_id = excluded.connection_id,
+                revoked_at = NULL,
+                updated_at = excluded.updated_at
+            """,
+            (guide_os_id, company_id, month, connection_id, now, now, now),
+        )
+    for month in revoke_months:
+        conn.execute(
+            """
+            UPDATE guide_operator_calendar_grants
+            SET revoked_at = ?, updated_at = ?
+            WHERE guide_os_id = ? AND company_id = ? AND month = ?
+              AND revoked_at IS NULL
+            """,
+            (now, now, guide_os_id, company_id, month),
+        )
+
+
+def list_active_guide_operator_calendar_grant_months(
+    guide_os_id: str,
+    company_id: str,
+    connection_id: str,
+    *,
+    from_month: str | None = None,
+    to_month: str | None = None,
+    conn=None,
+) -> list[str]:
+    """Months granted under exactly this connection and not revoked."""
+    own_connection = conn is None
+    if own_connection:
+        ensure_db_ready()
+        conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT month
+            FROM guide_operator_calendar_grants
+            WHERE guide_os_id = ? AND company_id = ? AND connection_id = ?
+              AND revoked_at IS NULL
+              AND (? IS NULL OR month >= ?)
+              AND (? IS NULL OR month <= ?)
+            ORDER BY month ASC
+            """,
+            (
+                guide_os_id,
+                company_id,
+                connection_id,
+                from_month,
+                from_month,
+                to_month,
+                to_month,
+            ),
+        ).fetchall()
+    finally:
+        if own_connection:
+            conn.close()
+    return [row["month"] for row in rows]
+
+
 def get_guide_operator_assignment_for_guide(
     guide_os_id: str, assignment_id: str
 ) -> dict | None:

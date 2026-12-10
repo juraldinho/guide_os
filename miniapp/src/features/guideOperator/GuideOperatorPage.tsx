@@ -17,6 +17,7 @@ import { useCalendar } from '@/features/calendar/CalendarContext';
 import { guideOperatorRoleLabel as roleLabel } from '@/features/calendar/lib/dayStatus';
 import { t } from '@/i18n/strings';
 import { CancellationHistory, GuideCancellation, cancelledBannerText } from './GuideCancellation';
+import { CalendarAccessSection } from './CalendarAccessSection';
 
 type ListError = 'offline' | 'generic';
 type ConfirmKind = 'accept' | 'decline' | 'confirm_critical' | 'reject_critical' | null;
@@ -1383,6 +1384,15 @@ export function GuideOperatorPage() {
             </p>
           ) : null}
         </section>
+      ) : null}
+
+      {!loading && !listError ? (
+        <CalendarAccessSection
+          refreshKey={connections
+            .filter((row) => row.status === 'confirmed')
+            .map((row) => row.id)
+            .join(',')}
+        />
       ) : null}
 
       <div className="chip-row guide-operator-section-chips" role="tablist" aria-label={t.guideOperator}>
