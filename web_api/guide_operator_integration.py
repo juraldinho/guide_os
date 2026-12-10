@@ -140,11 +140,8 @@ _DISCOVERY_BODY_KEYS = (
     frozenset({"guide_os_id"}),
     frozenset({"telegram_id"}),
 )
-# company_id is optional (deprecated legacy form without it; GC-2A / D8).
-_AVAILABILITY_BODY_KEYS = (
-    frozenset({"start_date", "end_date"}),
-    frozenset({"start_date", "end_date", "company_id"}),
-)
+# company_id is required: only a company with a confirmed connection may ask (D8).
+_AVAILABILITY_BODY_KEYS = frozenset({"start_date", "end_date", "company_id"})
 _MSG_CALENDAR_MASK = "Invalid calendar request"
 _CALENDAR_MASK_BODY_KEYS = frozenset({"company_id", "from_month", "to_month"})
 _REPAIR_BODY_KEYS = frozenset(
@@ -817,16 +814,15 @@ def create_guide_operator_integration_app(
             )
         except (ValueError, UnicodeError, json.JSONDecodeError, web.HTTPRequestEntityTooLarge):
             return error_response("invalid_request", _MSG_AVAILABILITY, rid, 400)
-        if "company_id" in body:
-            company_id = _parse_path_id(body["company_id"])
-            if company_id is None:
-                return error_response("validation_error", _MSG_AVAILABILITY, rid, 400)
-            try:
-                require_confirmed_calendar_connection(guide_os_id, company_id)
-            except GuideOperatorDiscoveryNotFoundError:
-                return error_response("not_found", _MSG_NOT_FOUND, rid, 404)
-            except GuideOperatorDiscoveryValidationError:
-                return error_response("validation_error", _MSG_AVAILABILITY, rid, 400)
+        company_id = _parse_path_id(body["company_id"])
+        if company_id is None:
+            return error_response("validation_error", _MSG_AVAILABILITY, rid, 400)
+        try:
+            require_confirmed_calendar_connection(guide_os_id, company_id)
+        except GuideOperatorDiscoveryNotFoundError:
+            return error_response("not_found", _MSG_NOT_FOUND, rid, 404)
+        except GuideOperatorDiscoveryValidationError:
+            return error_response("validation_error", _MSG_AVAILABILITY, rid, 400)
         try:
             result = guide_availability_for_operator(
                 guide_os_id,

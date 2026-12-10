@@ -51,6 +51,7 @@ INBOUND_KID = "guide-operator-test-key"
 OUTBOUND_KID = "guide-os-test-key-01"
 API_USER = 808402
 OTHER_USER = 808403
+AVAILABILITY_COMPANY = "22222222-2222-4222-8222-222222222222"
 
 
 class FrozenClock:
@@ -152,6 +153,24 @@ def _seed_guide(user_id: int = API_USER) -> str:
     guide_os_id = get_guide_os_id(user_id)
     assert guide_os_id is not None
     return guide_os_id
+
+
+def _seed_connected_guide(user_id: int = API_USER) -> str:
+    guide_os_id = _seed_guide(user_id)
+    ensure_confirmed_connection_for_tests(
+        guide_os_id,
+        connection_id="11111111-1111-4111-8111-111111111111",
+        company_id=AVAILABILITY_COMPANY,
+    )
+    return guide_os_id
+
+
+def _range(start_date: str, end_date: str) -> dict[str, str]:
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "company_id": AVAILABILITY_COMPANY,
+    }
 
 
 async def _with_client(auth_settings, clock, coro):
@@ -416,13 +435,13 @@ def test_discovery_disabled_auth_503(clock, keys):
 
 
 def test_availability_free_range(auth_settings, clock, keys):
-    guide_os_id = _seed_guide()
+    guide_os_id = _seed_connected_guide()
     response = api_post(
         auth_settings,
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-01", "end_date": "2026-11-03"},
+        body=_range("2026-11-01", "2026-11-03"),
     )
     assert response.status == 200
     data = response_json(response)["data"]
@@ -436,7 +455,7 @@ def test_availability_free_range(auth_settings, clock, keys):
 
 
 def test_availability_busy_full_day_tour(auth_settings, clock, keys):
-    guide_os_id = _seed_guide()
+    guide_os_id = _seed_connected_guide()
     user_id = get_user_id_by_guide_os_id(guide_os_id)
     assert user_id is not None
     save_tour(
@@ -452,7 +471,7 @@ def test_availability_busy_full_day_tour(auth_settings, clock, keys):
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-05", "end_date": "2026-11-05"},
+        body=_range("2026-11-05", "2026-11-05"),
     )
     assert response.status == 200
     data = response_json(response)["data"]
@@ -466,7 +485,7 @@ def test_availability_busy_full_day_tour(auth_settings, clock, keys):
 
 
 def test_availability_busy_day_off(auth_settings, clock, keys):
-    guide_os_id = _seed_guide()
+    guide_os_id = _seed_connected_guide()
     user_id = get_user_id_by_guide_os_id(guide_os_id)
     assert user_id is not None
     save_day_off(user_id, "2026-11-06")
@@ -475,14 +494,14 @@ def test_availability_busy_day_off(auth_settings, clock, keys):
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-06", "end_date": "2026-11-06"},
+        body=_range("2026-11-06", "2026-11-06"),
     )
     assert response.status == 200
     assert response_json(response)["data"]["status"] == "busy"
 
 
 def test_availability_partial_timed_tour(auth_settings, clock, keys):
-    guide_os_id = _seed_guide()
+    guide_os_id = _seed_connected_guide()
     user_id = get_user_id_by_guide_os_id(guide_os_id)
     assert user_id is not None
     create_tour_entry(
@@ -504,7 +523,7 @@ def test_availability_partial_timed_tour(auth_settings, clock, keys):
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-07", "end_date": "2026-11-07"},
+        body=_range("2026-11-07", "2026-11-07"),
     )
     assert response.status == 200
     data = response_json(response)["data"]
@@ -514,7 +533,7 @@ def test_availability_partial_timed_tour(auth_settings, clock, keys):
 
 
 def test_availability_partial_mixed_days(auth_settings, clock, keys):
-    guide_os_id = _seed_guide()
+    guide_os_id = _seed_connected_guide()
     user_id = get_user_id_by_guide_os_id(guide_os_id)
     assert user_id is not None
     save_tour(
@@ -530,26 +549,24 @@ def test_availability_partial_mixed_days(auth_settings, clock, keys):
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-10", "end_date": "2026-11-11"},
+        body=_range("2026-11-10", "2026-11-11"),
     )
     assert response.status == 200
     assert response_json(response)["data"]["status"] == "partial"
 
 
-def test_availability_unknown_guide_unavailable(auth_settings, clock, keys):
+def test_availability_unknown_guide_is_not_found(auth_settings, clock, keys):
     missing = str(uuid4())
     response = api_post(
         auth_settings,
         clock,
         f"/integration/v1/guides/{missing}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-01", "end_date": "2026-11-02"},
+        body=_range("2026-11-01", "2026-11-02"),
     )
-    assert response.status == 200
-    data = response_json(response)["data"]
-    assert data["status"] == "unavailable"
-    assert data["guideOsId"] == missing
-    assert "tour" not in response._body_text.lower()
+    assert response.status == 404
+    assert response_json(response)["error"]["code"] == "not_found"
+    assert missing not in response._body_text
 
 
 def test_availability_rejects_wrong_scope(auth_settings, clock, keys):
@@ -559,7 +576,7 @@ def test_availability_rejects_wrong_scope(auth_settings, clock, keys):
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_CONNECTIONS_WRITE),
-        body={"start_date": "2026-11-01", "end_date": "2026-11-02"},
+        body=_range("2026-11-01", "2026-11-02"),
     )
     assert response.status == 401
 
@@ -571,7 +588,7 @@ def test_availability_rejects_offers_scope(auth_settings, clock, keys):
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_OFFERS_WRITE),
-        body={"start_date": "2026-11-01", "end_date": "2026-11-02"},
+        body=_range("2026-11-01", "2026-11-02"),
     )
     assert response.status == 401
 
@@ -587,38 +604,38 @@ def test_availability_rejects_wrong_audience(auth_settings, clock, keys):
             scope=SCOPE_AVAILABILITY_READ,
             audience="guide-shop",
         ),
-        body={"start_date": "2026-11-01", "end_date": "2026-11-02"},
+        body=_range("2026-11-01", "2026-11-02"),
     )
     assert response.status == 401
 
 
 def test_availability_malformed_range(auth_settings, clock, keys):
-    guide_os_id = _seed_guide()
+    guide_os_id = _seed_connected_guide()
     response = api_post(
         auth_settings,
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-10", "end_date": "2026-11-01"},
+        body=_range("2026-11-10", "2026-11-01"),
     )
     assert response.status == 400
 
 
 def test_availability_excessive_range(auth_settings, clock, keys):
-    guide_os_id = _seed_guide()
+    guide_os_id = _seed_connected_guide()
     response = api_post(
         auth_settings,
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-01-01", "end_date": "2026-12-31"},
+        body=_range("2026-01-01", "2026-12-31"),
     )
     assert response.status == 400
     assert response_json(response)["error"]["code"] == "validation_error"
 
 
 def test_availability_does_not_leak_other_guide_calendar(auth_settings, clock, keys):
-    guide_a = _seed_guide(API_USER)
+    guide_a = _seed_connected_guide(API_USER)
     guide_b = _seed_guide(OTHER_USER)
     user_b = get_user_id_by_guide_os_id(guide_b)
     assert user_b is not None
@@ -635,7 +652,7 @@ def test_availability_does_not_leak_other_guide_calendar(auth_settings, clock, k
         clock,
         f"/integration/v1/guides/{guide_a}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-15", "end_date": "2026-11-15"},
+        body=_range("2026-11-15", "2026-11-15"),
     )
     assert response.status == 200
     assert response_json(response)["data"]["status"] == "free"
@@ -650,7 +667,7 @@ def test_availability_disabled_auth_503(clock, keys):
         clock,
         f"/integration/v1/guides/{guide_os_id}/availability",
         token=mint_token(keys[0], scope=SCOPE_AVAILABILITY_READ),
-        body={"start_date": "2026-11-01", "end_date": "2026-11-02"},
+        body=_range("2026-11-01", "2026-11-02"),
     )
     assert response.status == 503
 

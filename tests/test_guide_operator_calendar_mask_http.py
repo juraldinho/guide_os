@@ -528,26 +528,39 @@ def test_availability_with_company_requires_confirmed_connection(
     assert bad_company.status == 400
 
 
-def test_availability_without_company_keeps_legacy_behaviour(auth_settings, clock, keys):
+def test_availability_without_company_is_invalid_request(auth_settings, clock, keys):
     guide, user_id = _connected_guide()
     save_day_off(user_id, "2026-10-05")
-    legacy = _availability(
-        auth_settings, clock, keys, guide, {"start_date": "2026-10-05", "end_date": "2026-10-05"}
+    dates = {"start_date": "2026-10-05", "end_date": "2026-10-05"}
+    for guide_id in (guide, _seed_guide(API_USER + 9), str(uuid4())):
+        response = _availability(auth_settings, clock, keys, guide_id, dates)
+        assert response.status == 400
+        assert response_json(response)["error"]["code"] == "invalid_request"
+        assert "busy" not in response._body_text
+
+
+def test_availability_unconfirmed_connection_is_not_found(auth_settings, clock, keys):
+    invited_guide = _seed_guide(API_USER + 1)
+    receive_connection_invitation(
+        ConnectionInvitationIntake(
+            event_id=str(uuid4()),
+            connection_id=str(uuid4()),
+            company_id=COMPANY,
+            company_name="Invited",
+            guide_os_id=invited_guide,
+            invitation_expires_at="2099-12-31T23:59:59+00:00",
+            invited_at="2026-01-01T00:00:00+00:00",
+        )
     )
-    assert legacy.status == 200
-    assert response_json(legacy)["data"] == {
-        "guideOsId": guide,
-        "startDate": "2026-10-05",
-        "endDate": "2026-10-05",
-        "status": "busy",
-    }
-    # A guide with no connection at all still answers in the legacy form.
-    lonely = _seed_guide(API_USER + 9)
-    legacy_lonely = _availability(
-        auth_settings, clock, keys, lonely, {"start_date": "2026-10-05", "end_date": "2026-10-05"}
+    response = _availability(
+        auth_settings,
+        clock,
+        keys,
+        invited_guide,
+        {"start_date": "2026-10-05", "end_date": "2026-10-05", "company_id": COMPANY},
     )
-    assert legacy_lonely.status == 200
-    assert response_json(legacy_lonely)["data"]["status"] == "free"
+    assert response.status == 404
+    assert response_json(response)["error"]["code"] == "not_found"
 
 
 def test_availability_still_rejects_other_extra_keys(auth_settings, clock, keys):
