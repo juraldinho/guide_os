@@ -2599,6 +2599,84 @@ def list_active_guide_operator_calendar_grant_months(
     return [row["month"] for row in rows]
 
 
+def open_guide_operator_calendar_full_access(
+    conn,
+    *,
+    guide_os_id: str,
+    company_id: str,
+    connection_id: str,
+    from_month: str,
+    now: str,
+) -> None:
+    """Open the whole calendar inside the caller's write transaction.
+
+    Repeating it while open under the same connection keeps the original start.
+    """
+    conn.execute(
+        """
+        INSERT INTO guide_operator_calendar_full_access (
+            guide_os_id, company_id, connection_id, from_month,
+            granted_at, revoked_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
+        ON CONFLICT(guide_os_id, company_id) DO UPDATE SET
+            from_month = CASE
+                WHEN revoked_at IS NULL
+                     AND connection_id = excluded.connection_id
+                THEN from_month ELSE excluded.from_month END,
+            granted_at = CASE
+                WHEN revoked_at IS NULL
+                     AND connection_id = excluded.connection_id
+                THEN granted_at ELSE excluded.granted_at END,
+            connection_id = excluded.connection_id,
+            revoked_at = NULL,
+            updated_at = excluded.updated_at
+        """,
+        (guide_os_id, company_id, connection_id, from_month, now, now, now),
+    )
+
+
+def close_guide_operator_calendar_access(
+    conn, *, guide_os_id: str, company_id: str, now: str
+) -> None:
+    """Close everything for one company: full access and every month grant."""
+    for table in (
+        "guide_operator_calendar_full_access",
+        "guide_operator_calendar_grants",
+    ):
+        conn.execute(
+            f"""
+            UPDATE {table}
+            SET revoked_at = ?, updated_at = ?
+            WHERE guide_os_id = ? AND company_id = ? AND revoked_at IS NULL
+            """,
+            (now, now, guide_os_id, company_id),
+        )
+
+
+def get_guide_operator_calendar_full_access_from_month(
+    guide_os_id: str, company_id: str, connection_id: str, *, conn=None
+) -> str | None:
+    """First month covered by full access under exactly this connection."""
+    own_connection = conn is None
+    if own_connection:
+        ensure_db_ready()
+        conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT from_month
+            FROM guide_operator_calendar_full_access
+            WHERE guide_os_id = ? AND company_id = ? AND connection_id = ?
+              AND revoked_at IS NULL
+            """,
+            (guide_os_id, company_id, connection_id),
+        ).fetchone()
+    finally:
+        if own_connection:
+            conn.close()
+    return row["from_month"] if row else None
+
+
 def get_guide_operator_assignment_for_guide(
     guide_os_id: str, assignment_id: str
 ) -> dict | None:

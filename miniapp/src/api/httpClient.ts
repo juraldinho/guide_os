@@ -855,10 +855,11 @@ export function createHttpClient(): GuideOsClient {
         `/app/v1/guide-operator/connections/${encodeURIComponent(connectionId)}/calendar-access`,
         {
           method: 'PUT',
-          body: JSON.stringify({
-            grantMonths: input.grantMonths,
-            revokeMonths: input.revokeMonths,
-          }),
+          body: JSON.stringify(
+            'fullAccess' in input
+              ? { fullAccess: input.fullAccess }
+              : { grantMonths: input.grantMonths, revokeMonths: input.revokeMonths },
+          ),
         },
       );
     },

@@ -1,7 +1,7 @@
 """Mini App API for guide-controlled calendar access (GC-2B).
 
-The guide chooses, per confirmed company connection and calendar month,
-whether that company may see which days are busy. Identity comes only from the
+The guide chooses, per confirmed company connection, whether that company may
+see which days are busy: month by month, or the whole calendar at once. Identity comes only from the
 validated session; the client addresses a company by the CONNECTION ID that
 belongs to the session guide. Grants are applied exclusively through the
 GC-2A ``set_calendar_grants`` service.
@@ -16,6 +16,7 @@ from typing import Any
 from aiohttp import web
 
 from database.queries import (
+    get_guide_operator_calendar_full_access_from_month,
     get_latest_confirmed_guide_operator_connection,
     list_active_guide_operator_calendar_grant_months,
     list_guide_operator_connections_for_guide,
@@ -36,12 +37,13 @@ from web_api.routes.guide_operator_connections import _session_guide_os_id
 logger = logging.getLogger("guide_os.guide_operator_calendar_access")
 
 _CONNECTION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-_BODY_KEYS = frozenset({"grantMonths", "revokeMonths"})
+_MONTH_KEYS = frozenset({"grantMonths", "revokeMonths"})
 
 _MSG_NOT_FOUND = "Подключение не найдено."
 _MSG_VALIDATION = "Некорректные данные запроса."
 _MSG_PAST_MONTH = "Нельзя открыть прошедший месяц."
 _MSG_TOO_MANY = "Слишком много месяцев в одном запросе."
+_MSG_FULL_OPEN = "Открыт весь календарь. Сначала закройте доступ."
 _MSG_MONTH = "Месяц должен быть в формате ГГГГ-ММ, без повторов и пересечений."
 
 
@@ -74,6 +76,8 @@ def _validation_message(exc: GuideOperatorDiscoveryValidationError) -> str:
         return _MSG_PAST_MONTH
     if code == "too_many_months":
         return _MSG_TOO_MANY
+    if code == "full_access_open":
+        return _MSG_FULL_OPEN
     return _MSG_MONTH
 
 
@@ -103,6 +107,12 @@ def register_guide_operator_calendar_access_routes(app: web.Application) -> None
                         latest["company_id"],
                         latest["connection_id"],
                     ),
+                    "fullAccess": get_guide_operator_calendar_full_access_from_month(
+                        guide_os_id,
+                        latest["company_id"],
+                        latest["connection_id"],
+                    )
+                    is not None,
                 }
             )
         return _no_store(
@@ -128,37 +138,46 @@ def register_guide_operator_calendar_access_routes(app: web.Application) -> None
             body = await read_json_body(request, request.app["max_body_bytes"])
         except (ValueError, TypeError):
             return error_response("validation_error", _MSG_VALIDATION, rid, 400)
-        if (
-            not isinstance(body, dict)
-            or not body
-            or not set(body) <= _BODY_KEYS
-            or not all(isinstance(body[key], list) for key in body)
-        ):
+        # Either {"fullAccess": bool} alone or the month lists.
+        if not isinstance(body, dict) or not body:
+            return error_response("validation_error", _MSG_VALIDATION, rid, 400)
+        if set(body) == {"fullAccess"}:
+            valid = isinstance(body["fullAccess"], bool)
+        else:
+            valid = set(body) <= _MONTH_KEYS and all(
+                isinstance(body[key], list) for key in body
+            )
+        if not valid:
             return error_response("validation_error", _MSG_VALIDATION, rid, 400)
         connection = _confirmed_connection_of_guide(guide_os_id, connection_id)
         if connection is None:
             return error_response("not_found", _MSG_NOT_FOUND, rid, 404)
         grants = body.get("grantMonths", [])
         revokes = body.get("revokeMonths", [])
+        full_access = body.get("fullAccess")
         try:
             result = set_calendar_grants(
-                guide_os_id, connection["company_id"], grants, revokes
+                guide_os_id, connection["company_id"], grants, revokes, full_access
             )
         except GuideOperatorDiscoveryValidationError as exc:
             return error_response("validation_error", _validation_message(exc), rid, 400)
         except GuideOperatorDiscoveryNotFoundError:
             return error_response("not_found", _MSG_NOT_FOUND, rid, 404)
-        logger.info(
-            "calendar access updated grants=%d revokes=%d months=%s",
-            len(grants),
-            len(revokes),
-            ",".join(sorted({*map(str, grants), *map(str, revokes)})),
-        )
+        if full_access is None:
+            logger.info(
+                "calendar access updated grants=%d revokes=%d months=%s",
+                len(grants),
+                len(revokes),
+                ",".join(sorted({*map(str, grants), *map(str, revokes)})),
+            )
+        else:
+            logger.info("calendar access updated full_access=%s", full_access)
         return _no_store(
             success_response(
                 {
                     "connectionId": connection_id,
                     "grantedMonths": result["granted_months"],
+                    "fullAccess": result["full_access"],
                 },
                 rid,
             )

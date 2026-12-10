@@ -169,7 +169,12 @@ def test_list_shows_only_session_guides_confirmed_connections(guides):
     assert set(body) == {"connections", "currentMonth", "maxMonths"}
     assert body["currentMonth"] == "2026-09" and body["maxMonths"] == 12
     assert body["connections"] == [
-        {"connectionId": mine, "companyName": "Mine Co", "grantedMonths": []}
+        {
+            "connectionId": mine,
+            "companyName": "Mine Co",
+            "grantedMonths": [],
+            "fullAccess": False,
+        }
     ]
     text = response._body_text
     assert "Stranger Co" not in text and "company_id" not in text.lower()
@@ -193,7 +198,11 @@ def test_put_grant_and_revoke_drive_the_company_mask(guides):
     granted = put_access(conn, {"grantMonths": ["2026-10", "2026-09"], "revokeMonths": []})
     assert granted.status == 200
     assert granted.headers["Cache-Control"] == "no-store"
-    assert data(granted) == {"connectionId": conn, "grantedMonths": ["2026-09", "2026-10"]}
+    assert data(granted) == {
+        "connectionId": conn,
+        "grantedMonths": ["2026-09", "2026-10"],
+        "fullAccess": False,
+    }
     for secret in ("PRIVATE", "777", company):
         assert secret not in granted._body_text
     month = {
@@ -252,6 +261,9 @@ def test_not_found_is_identical_for_foreign_unconfirmed_and_unknown(guides):
         ({"grantMonths": ["2026-10"], "guide_os_id": "x"}, "Некорректные"),
         ({"grantMonths": ["2026-10"], "companyId": "x"}, "Некорректные"),
         ({"grantMonths": [5]}, "ГГГГ-ММ"),
+        ({"fullAccess": "yes"}, "Некорректные"),
+        ({"fullAccess": None}, "Некорректные"),
+        ({"fullAccess": True, "grantMonths": ["2026-10"]}, "Некорректные"),
     ],
 )
 def test_invalid_bodies_are_russian_validation_errors(guides, body, fragment):
@@ -273,11 +285,81 @@ def test_put_requires_session_and_json(guides):
     assert bad.status == 400
 
 
+def _mask(guide, company, from_month, to_month):
+    result = calendar_mask_for_operator(guide, company, from_month, to_month)
+    return {m["month"]: m for m in result["months"]}
+
+
+def test_full_access_covers_current_and_future_months_and_new_tours(guides):
+    owner, _ = guides
+    conn = _confirmed(owner)
+    other = _confirmed(owner, name="Other Co")
+    company = _company_of(owner, conn)
+
+    opened = put_access(conn, {"fullAccess": True})
+    assert opened.status == 200
+    assert data(opened) == {"connectionId": conn, "grantedMonths": [], "fullAccess": True}
+    # A tour added after the consent is visible too, as busy days only.
+    create_tour_entry(
+        API_USER,
+        TourEntryDraft(
+            title="PRIVATE-TITLE", company="PRIVATE-CO", location="PRIVATE-PLACE",
+            start_date="2028-03-05", end_date="2028-03-06", income=777, source=SOURCE_MINI_APP,
+        ),
+    )
+    assert _mask(owner, company, "2028-03", "2028-03")["2028-03"] == {
+        "month": "2028-03", "access": "granted", "busyDays": [5, 6],
+    }
+    near = _mask(owner, company, "2026-08", "2026-09")
+    assert near["2026-08"]["access"] == "not_granted"
+    assert near["2026-09"]["access"] == "granted"
+    # Only the chosen company.
+    flags = {c["connectionId"]: c["fullAccess"] for c in data(get_list())["connections"]}
+    assert flags == {conn: True, other: False}
+    assert _mask(owner, _company_of(owner, other), "2026-10", "2026-10")["2026-10"] == {
+        "month": "2026-10", "access": "not_granted",
+    }
+
+
+def test_full_access_keeps_its_start_when_the_month_changes(guides, monkeypatch):
+    owner, _ = guides
+    conn = _confirmed(owner)
+    company = _company_of(owner, conn)
+    assert put_access(conn, {"fullAccess": True}).status == 200
+    monkeypatch.setattr(access, "_today", lambda: date(2026, 11, 2))
+    assert put_access(conn, {"fullAccess": True}).status == 200
+    assert _mask(owner, company, "2026-09", "2026-09")["2026-09"]["access"] == "granted"
+
+
+def test_closing_full_access_closes_every_month(guides):
+    owner, _ = guides
+    conn = _confirmed(owner)
+    company = _company_of(owner, conn)
+    assert put_access(conn, {"grantMonths": ["2026-10"]}).status == 200
+    assert put_access(conn, {"fullAccess": True}).status == 200
+
+    # A single month cannot look closed while everything is open.
+    refused = put_access(conn, {"revokeMonths": ["2026-10"]})
+    assert refused.status == 400
+    assert "весь календарь" in error(refused)["message"]
+
+    closed = put_access(conn, {"fullAccess": False})
+    assert closed.status == 200
+    assert data(closed) == {"connectionId": conn, "grantedMonths": [], "fullAccess": False}
+    assert {m["access"] for m in _mask(owner, company, "2026-09", "2027-02").values()} == {
+        "not_granted"
+    }
+    # Months can be opened one by one again.
+    again = put_access(conn, {"grantMonths": ["2026-11"]})
+    assert data(again)["grantedMonths"] == ["2026-11"]
+
+
 def test_new_invitation_after_disconnect_starts_closed(guides):
     owner, _ = guides
     company = str(uuid4())
     first = _confirmed(owner, company_id=company, name="Re Co")
     assert put_access(first, {"grantMonths": ["2026-10"]}).status == 200
+    assert put_access(first, {"fullAccess": True}).status == 200
     receive_connection_disconnect(
         ConnectionDisconnectIntake(
             event_id=str(uuid4()),
@@ -297,7 +379,14 @@ def test_new_invitation_after_disconnect_starts_closed(guides):
                         invited_at="2026-09-03T10:00:00+00:00")
     assert second != first
     listed = data(get_list())["connections"]
-    assert listed == [{"connectionId": second, "companyName": "Re Co", "grantedMonths": []}]
+    assert listed == [
+        {
+            "connectionId": second,
+            "companyName": "Re Co",
+            "grantedMonths": [],
+            "fullAccess": False,
+        }
+    ]
     assert put_access(first, {"grantMonths": ["2026-10"]}).status == 404
     mask = calendar_mask_for_operator(owner, company, "2026-10", "2026-10")["months"][0]
     assert mask == {"month": "2026-10", "access": "not_granted"}

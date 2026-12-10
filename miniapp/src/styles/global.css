@@ -436,6 +436,33 @@ a { color: var(--color-action-primary); }
   gap: 6px;
   margin-top: 8px;
 }
+.go-calendar-access-company {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 56px;
+  margin-top: 8px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+.go-calendar-access-company > span:first-child {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.go-calendar-access-back {
+  align-self: flex-start;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+}
 .go-calendar-access-months {
   list-style: none;
   margin: 0;

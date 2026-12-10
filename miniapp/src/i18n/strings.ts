@@ -30,7 +30,7 @@ export const t = {
   guideOperatorConnectionExpiredError: 'Срок приглашения истёк',
   guideOperatorCalendarAccessTitle: 'Доступ к календарю',
   guideOperatorCalendarAccessIntro:
-    'Компания увидит только то, какие дни у вас заняты, — без туров, мест, клиентов и денег. Пока вы ничего не выберете, ничего не открыто. Закрыть месяц можно в любой момент: компания перестанет его видеть при следующем обращении.',
+    'Компания увидит только то, какие дни у вас заняты, — без туров, мест, клиентов и денег. Пока вы ничего не выберете, ничего не открыто. Закрыть доступ можно в любой момент: компания перестанет видеть дни при следующем обращении.',
   guideOperatorCalendarAccessLoading: 'Загрузка доступа к календарю…',
   guideOperatorCalendarAccessEmpty:
     'Нет подтверждённых подключений. Когда вы подтвердите приглашение оператора, здесь можно будет открыть ему месяцы календаря.',
@@ -40,6 +40,17 @@ export const t = {
   guideOperatorCalendarAccessGone: 'Подключение больше недоступно.',
   guideOperatorCalendarAccessOpen: 'открыт',
   guideOperatorCalendarAccessClosed: 'закрыт',
+  guideOperatorCalendarAccessBack: '← Все компании',
+  guideOperatorCalendarAccessOpenAll: 'Открыть весь календарь',
+  guideOperatorCalendarAccessCloseAll: 'Закрыть доступ',
+  guideOperatorCalendarAccessOpenAllHint:
+    'Все будущие месяцы сразу, пока вы не закроете доступ.',
+  guideOperatorCalendarAccessAllOpened:
+    'Открыт весь календарь, включая новые туры и будущие месяцы.',
+  guideOperatorCalendarAccessByMonth: 'Или по месяцам',
+  guideOperatorCalendarAccessSummaryAll: 'Открыт весь календарь',
+  guideOperatorCalendarAccessSummaryMonths: 'Открыто месяцев:',
+  guideOperatorCalendarAccessSummaryNone: 'Календарь закрыт',
   guideOperatorPendingTitle: 'Ожидают ответа',
   guideOperatorUpcomingTitle: 'Предстоящие',
   guideOperatorInProgressTitle: 'В процессе',

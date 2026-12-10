@@ -1,7 +1,8 @@
 """GC-2A: guide-controlled calendar sharing for Guide Operator.
 
-A guide opens whole calendar months to one connected company. The company may
-then learn only which days of those months are busy. Nothing else about an
+A guide opens whole calendar months, or the whole calendar from the current
+month onwards, to one connected company. The company may then learn only which
+days of those months are busy. Nothing else about an
 entry (type, title, time, place, company, income, notes, partial status) ever
 leaves this module.
 
@@ -21,10 +22,13 @@ from typing import Any, Iterable
 from database.db import ensure_db_ready, run_write_with_retry
 from database.queries import (
     apply_guide_operator_calendar_grants,
+    close_guide_operator_calendar_access,
+    get_guide_operator_calendar_full_access_from_month,
     get_latest_confirmed_guide_operator_connection,
     get_tours_in_range,
     get_user_id_by_guide_os_id,
     list_active_guide_operator_calendar_grant_months,
+    open_guide_operator_calendar_full_access,
 )
 from services.guide_operator_discovery_service import (
     GuideOperatorDiscoveryNotFoundError,
@@ -131,17 +135,27 @@ def set_calendar_grants(
     company_id: object,
     grant_months: Iterable[object] | None = None,
     revoke_months: Iterable[object] | None = None,
+    full_access: bool | None = None,
 ) -> dict[str, Any]:
-    """Grant and/or revoke whole months for one company (used by GC-2B).
+    """Change what one company may see (used by GC-2B).
+
+    Either grant and/or revoke whole months, or switch full access:
+    ``True`` opens every month from the current one onwards, ``False`` closes
+    everything, month grants included.
 
     Idempotent. Past months (before the current Asia/Tashkent month) cannot be
     granted; the current month can. Revoking an ungranted month is a no-op and
-    revocation applies on the next read.
+    revocation applies on the next read. A single month cannot be revoked while
+    full access is open: that would look closed and stay visible.
     """
     identity = _validate_identity(guide_os_id)
     company = _validate_company_id(company_id)
     grants = _month_list(grant_months, "grant_months")
     revokes = _month_list(revoke_months, "revoke_months")
+    if full_access is not None and (not isinstance(full_access, bool) or grants or revokes):
+        raise GuideOperatorDiscoveryValidationError(
+            "full_access must be a boolean sent without months."
+        )
     if set(grants) & set(revokes):
         raise GuideOperatorDiscoveryValidationError(
             "A month cannot be granted and revoked in one call."
@@ -167,15 +181,35 @@ def set_calendar_grants(
         )
         if connection is None:
             raise GuideOperatorDiscoveryNotFoundError("Connection was not found.")
-        apply_guide_operator_calendar_grants(
-            conn,
-            guide_os_id=identity,
-            company_id=company,
-            connection_id=connection["connection_id"],
-            grant_months=grants,
-            revoke_months=revokes,
-            now=now,
-        )
+        if full_access is True:
+            open_guide_operator_calendar_full_access(
+                conn,
+                guide_os_id=identity,
+                company_id=company,
+                connection_id=connection["connection_id"],
+                from_month=current,
+                now=now,
+            )
+        elif full_access is False:
+            close_guide_operator_calendar_access(
+                conn, guide_os_id=identity, company_id=company, now=now
+            )
+        else:
+            if revokes and get_guide_operator_calendar_full_access_from_month(
+                identity, company, connection["connection_id"], conn=conn
+            ):
+                raise GuideOperatorDiscoveryValidationError(
+                    "Full access is open.", details={"code": "full_access_open"}
+                )
+            apply_guide_operator_calendar_grants(
+                conn,
+                guide_os_id=identity,
+                company_id=company,
+                connection_id=connection["connection_id"],
+                grant_months=grants,
+                revoke_months=revokes,
+                now=now,
+            )
         return connection["connection_id"]
 
     connection_id = run_write_with_retry(operation)
@@ -185,6 +219,10 @@ def set_calendar_grants(
         "granted_months": list_active_guide_operator_calendar_grant_months(
             identity, company, connection_id
         ),
+        "full_access": get_guide_operator_calendar_full_access_from_month(
+            identity, company, connection_id
+        )
+        is not None,
     }
 
 
@@ -246,9 +284,13 @@ def calendar_mask_for_operator(
             to_month=end,
         )
     )
+    full_from = get_guide_operator_calendar_full_access_from_month(
+        identity, company, connection["connection_id"]
+    )
     result_months: list[dict[str, Any]] = []
     for month in months:
-        if month in granted and user_id is not None:
+        opened = month in granted or (full_from is not None and month >= full_from)
+        if opened and user_id is not None:
             result_months.append(
                 {
                     "month": month,

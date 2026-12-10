@@ -22,12 +22,22 @@ function renderPage() {
   );
 }
 
-async function readySection() {
+async function readyList() {
   renderPage();
   await waitFor(() => {
     expect(screen.getByTestId(`go-calendar-access-${CONFIRMED}`)).toBeTruthy();
   });
 }
+
+/** Opens the company's own screen, where the access is managed. */
+async function readySection() {
+  await readyList();
+  fireEvent.click(screen.getByTestId(`go-calendar-access-${CONFIRMED}`));
+}
+
+const companyScreen = () => screen.getByTestId(`go-calendar-access-company-${CONFIRMED}`);
+const allButton = () =>
+  screen.getByTestId(`go-calendar-access-all-${CONFIRMED}`) as HTMLButtonElement;
 
 describe('Guide Operator calendar access UI (GC-2B)', () => {
   beforeEach(() => {
@@ -39,8 +49,8 @@ describe('Guide Operator calendar access UI (GC-2B)', () => {
     cleanup();
   });
 
-  it('shows a block only for confirmed connections with the plain explanation', async () => {
-    await readySection();
+  it('shows a row only for confirmed connections with the plain explanation', async () => {
+    await readyList();
     const section = screen.getByTestId('go-calendar-access-section');
     expect(within(section).getByText(t.guideOperatorCalendarAccessTitle)).toBeTruthy();
     const intro = screen.getByTestId('go-calendar-access-intro').textContent ?? '';
@@ -53,11 +63,64 @@ describe('Guide Operator calendar access UI (GC-2B)', () => {
     expect(within(section).getAllByTestId(/^go-calendar-access-gocon_/)).toHaveLength(1);
     expect(within(section).getByText('Khiva Partners')).toBeTruthy();
     expect(within(section).queryByText('Silk Road Operator')).toBeNull();
+    expect(within(section).getByText(t.guideOperatorCalendarAccessSummaryNone)).toBeTruthy();
+    expect(within(section).queryByRole('switch')).toBeNull();
+  });
+
+  it('opens a company, goes back and shows what is open in the list', async () => {
+    await readySection();
+    fireEvent.click(screen.getByTestId(switchId('2026-09')));
+    await waitFor(() => {
+      expect((screen.getByTestId(switchId('2026-09')) as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByText(t.guideOperatorCalendarAccessBack));
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.getByTestId(`go-calendar-access-${CONFIRMED}`).textContent).toContain(
+      `${t.guideOperatorCalendarAccessSummaryMonths} 1`,
+    );
+  });
+
+  it('opens the whole calendar with one button and closes everything again', async () => {
+    const update = vi.spyOn(guideOsClient, 'updateGuideOperatorCalendarAccess');
+    await readySection();
+    fireEvent.click(screen.getByTestId(switchId('2026-09')));
+    await waitFor(() => expect(allButton().disabled).toBe(false));
+
+    fireEvent.click(allButton());
+    await waitFor(() => expect(allButton().disabled).toBe(false));
+    expect(update).toHaveBeenLastCalledWith(CONFIRMED, { fullAccess: true });
+    expect(allButton().textContent).toBe(t.guideOperatorCalendarAccessCloseAll);
+    expect(within(companyScreen()).getByText(t.guideOperatorCalendarAccessAllOpened)).toBeTruthy();
+    expect(screen.queryByRole('switch')).toBeNull();
+    fireEvent.click(screen.getByText(t.guideOperatorCalendarAccessBack));
+    expect(screen.getByText(t.guideOperatorCalendarAccessSummaryAll)).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId(`go-calendar-access-${CONFIRMED}`));
+    fireEvent.click(allButton());
+    await waitFor(() => expect(allButton().disabled).toBe(false));
+    expect(update).toHaveBeenLastCalledWith(CONFIRMED, { fullAccess: false });
+    expect(allButton().textContent).toBe(t.guideOperatorCalendarAccessOpenAll);
+    const switches = screen.getAllByRole('switch');
+    expect(switches).toHaveLength(12);
+    expect(switches.every((el) => el.getAttribute('aria-checked') === 'false')).toBe(true);
+  });
+
+  it('does not claim the calendar is open when opening it fails', async () => {
+    vi.spyOn(guideOsClient, 'updateGuideOperatorCalendarAccess').mockRejectedValue(
+      new TypeError('network'),
+    );
+    await readySection();
+    fireEvent.click(allButton());
+    await waitFor(() => {
+      expect(screen.getByTestId(`go-calendar-access-error-${CONFIRMED}`)).toBeTruthy();
+    });
+    expect(allButton().textContent).toBe(t.guideOperatorCalendarAccessOpenAll);
+    expect(screen.getAllByRole('switch')).toHaveLength(12);
   });
 
   it('lists twelve months from the server current month, all off by default', async () => {
     await readySection();
-    const block = screen.getByTestId(`go-calendar-access-${CONFIRMED}`);
+    const block = companyScreen();
     const switches = within(block).getAllByRole('switch');
     expect(switches).toHaveLength(12);
     expect(switches.every((el) => el.getAttribute('aria-checked') === 'false')).toBe(true);
@@ -107,7 +170,11 @@ describe('Guide Operator calendar access UI (GC-2B)', () => {
   });
 
   it('updates optimistically, disables while in flight and does not double submit', async () => {
-    let resolve!: (value: { connectionId: string; grantedMonths: string[] }) => void;
+    let resolve!: (value: {
+      connectionId: string;
+      grantedMonths: string[];
+      fullAccess: boolean;
+    }) => void;
     const update = vi
       .spyOn(guideOsClient, 'updateGuideOperatorCalendarAccess')
       .mockImplementation(
@@ -124,7 +191,7 @@ describe('Guide Operator calendar access UI (GC-2B)', () => {
     fireEvent.click(toggle);
     fireEvent.click(screen.getByTestId(switchId('2026-10')));
     expect(update).toHaveBeenCalledTimes(1);
-    resolve({ connectionId: CONFIRMED, grantedMonths: ['2026-09'] });
+    resolve({ connectionId: CONFIRMED, grantedMonths: ['2026-09'], fullAccess: false });
     await waitFor(() => {
       expect((screen.getByTestId(switchId('2026-10')) as HTMLButtonElement).disabled).toBe(false);
     });
@@ -186,7 +253,7 @@ describe('Guide Operator calendar access UI (GC-2B)', () => {
     expect(screen.queryByRole('switch')).toBeNull();
     fireEvent.click(screen.getByText(t.guideOperatorCalendarAccessRetry));
     await waitFor(() => {
-      expect(screen.getAllByRole('switch').length).toBe(12);
+      expect(screen.getByTestId(`go-calendar-access-${CONFIRMED}`)).toBeTruthy();
     });
     expect(get).toHaveBeenCalledTimes(2);
   });

@@ -1055,6 +1055,25 @@ def _init_db_schema(conn: sqlite3.Connection) -> None:
     )
     """)
 
+    # Standing consent for the whole calendar of one company: every month from
+    # from_month onwards, including months that do not exist yet. Bound to the
+    # connection_id like a month grant.
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS guide_operator_calendar_full_access (
+        guide_os_id TEXT NOT NULL,
+        company_id TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        from_month TEXT NOT NULL CHECK(length(from_month) = 7),
+        granted_at TEXT NOT NULL,
+        revoked_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (guide_os_id, company_id),
+        FOREIGN KEY (connection_id)
+            REFERENCES guide_operator_connections(connection_id)
+    )
+    """)
+
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS guide_operator_offer_inbox (
         event_id TEXT PRIMARY KEY,

@@ -917,6 +917,7 @@ let guideOperatorDetails: Record<string, GuideOperatorAssignmentDetail> = Object
 const guideOperatorDecisions = new Map<string, GuideOperatorDecisionResult>();
 // GC-2B: months the guide opened per confirmed connection id (default: none).
 const guideOperatorCalendarGrants = new Map<string, Set<string>>();
+const guideOperatorCalendarFullAccess = new Set<string>();
 
 const guideOperatorConnectionDecisions = new Map<
   string,
@@ -1747,6 +1748,7 @@ export const mockClient: GuideOsClient = {
           connectionId: row.id,
           companyName: row.companyName,
           grantedMonths: [...(guideOperatorCalendarGrants.get(row.id) ?? [])].sort(),
+          fullAccess: guideOperatorCalendarFullAccess.has(row.id),
         })),
       currentMonth: MOCK_TODAY.slice(0, 7),
       maxMonths: 12,
@@ -1760,6 +1762,19 @@ export const mockClient: GuideOsClient = {
     const connection = guideOperatorConnections.find((row) => row.id === connectionId);
     if (!connection || connection.status !== 'confirmed') {
       throw new ApiError('not_found', 'Подключение не найдено.', 404);
+    }
+    if ('fullAccess' in input) {
+      if (input.fullAccess) {
+        guideOperatorCalendarFullAccess.add(connectionId);
+      } else {
+        guideOperatorCalendarFullAccess.delete(connectionId);
+        guideOperatorCalendarGrants.delete(connectionId);
+      }
+      return {
+        connectionId,
+        grantedMonths: [...(guideOperatorCalendarGrants.get(connectionId) ?? [])].sort(),
+        fullAccess: input.fullAccess,
+      };
     }
     const current = MOCK_TODAY.slice(0, 7);
     const all = [...input.grantMonths, ...input.revokeMonths];
@@ -1780,7 +1795,11 @@ export const mockClient: GuideOsClient = {
     input.grantMonths.forEach((month) => granted.add(month));
     input.revokeMonths.forEach((month) => granted.delete(month));
     guideOperatorCalendarGrants.set(connectionId, granted);
-    return { connectionId, grantedMonths: [...granted].sort() };
+    return {
+      connectionId,
+      grantedMonths: [...granted].sort(),
+      fullAccess: guideOperatorCalendarFullAccess.has(connectionId),
+    };
   },
 };
 
@@ -2046,6 +2065,7 @@ export function __resetMockStore() {
   guideOperatorDecisions.clear();
   guideOperatorConnectionDecisions.clear();
   guideOperatorCalendarGrants.clear();
+  guideOperatorCalendarFullAccess.clear();
   guideOperatorCriticalDecisions.clear();
   guideOperatorCriticalDecisionsByAssignmentVersion.clear();
   guideOperatorVersionAcks.clear();

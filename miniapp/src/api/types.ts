@@ -610,6 +610,8 @@ export interface GuideOperatorCalendarAccessConnection {
   companyName: string;
   /** Guide-opened months (YYYY-MM) for this confirmed connection. */
   grantedMonths: string[];
+  /** The whole calendar is open: every month from the day of consent onwards. */
+  fullAccess: boolean;
 }
 
 export interface GuideOperatorCalendarAccess {
@@ -619,12 +621,13 @@ export interface GuideOperatorCalendarAccess {
   maxMonths: number;
 }
 
-export interface GuideOperatorCalendarAccessUpdateInput {
-  grantMonths: string[];
-  revokeMonths: string[];
-}
+/** Either change single months, or switch the whole calendar (false closes everything). */
+export type GuideOperatorCalendarAccessUpdateInput =
+  | { grantMonths: string[]; revokeMonths: string[] }
+  | { fullAccess: boolean };
 
 export interface GuideOperatorCalendarAccessUpdateResult {
   connectionId: string;
   grantedMonths: string[];
+  fullAccess: boolean;
 }
