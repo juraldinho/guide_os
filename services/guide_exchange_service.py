@@ -447,10 +447,15 @@ def receive_state_changed(
             )
             return {"replayed": False}
         state = data["state"]
+        assignment_id = data["assignment_id"]
+        if state == "closed" and row["state"] == "you_selected":
+            # The closing event carries no assignment id; keep it so the chosen guide
+            # stays distinguishable from the guides who were not chosen.
+            assignment_id = row["assignment_id"]
         conn.execute(
             "UPDATE guide_exchange_requests SET state=?,close_reason=?,assignment_id=?,"
             "state_seq=?,updated_at=? WHERE recipient_id=?",
-            (state, data["close_reason"], data["assignment_id"], data["state_seq"], stamp,
+            (state, data["close_reason"], assignment_id, data["state_seq"], stamp,
              recipient_id),
         )
         tells_responder = state == "guide_selected" or (

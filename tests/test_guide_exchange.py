@@ -432,6 +432,40 @@ def test_wrong_scope_and_bad_payload_are_rejected(auth, keys, guide_a):
     assert _rows("SELECT * FROM guide_exchange_requests") == []
 
 
+@pytest.mark.parametrize("reason", ["filled", "cancelled", "offer_declined"])
+def test_closing_the_chosen_row_keeps_its_assignment_id(auth, keys, published, reason):
+    _respond(published)
+    selected = fixture("state_changed")
+    assignment_id = selected["payload"]["assignment_id"]
+    assert change(auth, keys, selected)[0] == 200
+    assert change(auth, keys, _state(published, GUIDE_A, "closed", 3, reason=reason))[0] == 200
+    row = _rows("SELECT state, close_reason, assignment_id FROM guide_exchange_requests")[0]
+    assert (row["state"], row["close_reason"]) == ("closed", reason)
+    assert row["assignment_id"] == assignment_id
+    view = app_call("GET", f"{BASE}/{published}")[1]["data"]
+    assert (view["state"], view["assignmentId"]) == ("closed", assignment_id)
+
+
+@pytest.mark.parametrize("before", ["open", "guide_selected"])
+def test_closing_a_row_of_a_guide_who_was_not_chosen_has_no_assignment_id(
+    auth, keys, published, before
+):
+    _respond(published)
+    seq = 2
+    if before == "guide_selected":
+        change(auth, keys, _state(published, GUIDE_A, "guide_selected", seq))
+        seq += 1
+    assert change(auth, keys, _state(published, GUIDE_A, "closed", seq, reason="filled"))[0] == 200
+    view = app_call("GET", f"{BASE}/{published}")[1]["data"]
+    assert (view["state"], view["closeReason"], view["assignmentId"]) == ("closed", "filled", None)
+
+
+def test_reopening_a_chosen_row_clears_its_assignment_id(auth, keys, published):
+    change(auth, keys, fixture("state_changed"))
+    assert change(auth, keys, _state(published, GUIDE_A, "open", 3))[0] == 200
+    assert _rows("SELECT assignment_id FROM guide_exchange_requests")[0]["assignment_id"] is None
+
+
 # --- free rule --------------------------------------------------------------------------
 
 
