@@ -590,6 +590,7 @@ def test_all_inbound_and_outbound_scopes_are_exact() -> None:
         "guide-operator:availability:read",
         "guide-operator:calendar:read",
         "guide-operator:reconcile",
+        "guide-operator:guide-requests:write",
     }
     assert OUTBOUND_SCOPES == {
         "guide-os:connections:decide",
@@ -597,6 +598,7 @@ def test_all_inbound_and_outbound_scopes_are_exact() -> None:
         "guide-os:versions:decide",
         "guide-os:assignments:read",
         "guide-os:reconcile",
+        "guide-os:guide-requests:respond",
     }
     assert SCOPE_ASSIGNMENTS_DECIDE in OUTBOUND_SCOPES
     assert SCOPE_VERSIONS_DECIDE in OUTBOUND_SCOPES

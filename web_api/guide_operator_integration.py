@@ -74,6 +74,17 @@ from services.guide_operator_discovery_service import (
     discover_guide_for_operator,
     guide_availability_for_operator,
 )
+from services.guide_exchange_service import (
+    EVENT_PUBLISHED as EVENT_GUIDE_REQUEST_PUBLISHED,
+    EVENT_STATE_CHANGED as EVENT_GUIDE_REQUEST_STATE_CHANGED,
+    GuideExchangeConflictError,
+    GuideExchangeError,
+    GuideExchangeNotFoundError,
+    GuideExchangeUnavailableError,
+    guide_exchange_enabled,
+    receive_published as receive_guide_request_published,
+    receive_state_changed as receive_guide_request_state_changed,
+)
 from services.guide_operator_integration_settings import (
     GuideOperatorIntegrationConfigurationError,
     GuideOperatorIntegrationSettings,
@@ -105,6 +116,7 @@ from services.guide_operator_service_jwt import (
     SCOPE_CONNECTIONS_WRITE,
     SCOPE_OFFERS_WRITE,
     SCOPE_OPERATOR_RECONCILE,
+    SCOPE_GUIDE_REQUESTS_WRITE,
     SCOPE_VERSIONS_WRITE,
     GuideOperatorServiceAuthenticationError,
     authenticate_guide_operator_service_jwt,
@@ -327,6 +339,16 @@ def _map_assignment_error(exc: GuideOperatorAssignmentError, rid: str) -> web.Re
             )
         return error_response("validation_error", _MSG_VALIDATION, rid, 400)
     return error_response("validation_error", _MSG_VALIDATION, rid, 400)
+
+
+def _map_guide_exchange_error(exc: GuideExchangeError, rid: str) -> web.Response:
+    if isinstance(exc, GuideExchangeNotFoundError):
+        return error_response("not_found", _MSG_NOT_FOUND, rid, 404)
+    if isinstance(exc, GuideExchangeConflictError):
+        return error_response("idempotency_conflict", _MSG_CONFLICT, rid, 409)
+    if isinstance(exc, GuideExchangeUnavailableError):
+        return error_response("integration_unavailable", _MSG_NOT_ACTIONABLE, rid, 503)
+    return error_response("invalid_request", _MSG_VALIDATION, rid, 400)
 
 
 def _applied_response(
@@ -747,6 +769,54 @@ def create_guide_operator_integration_app(
             request, expected_event_type=EVENT_ASSIGNMENT_EXPIRED
         )
 
+    async def _guide_request_handler(
+        request: web.Request, *, expected_event_type: str, receive
+    ) -> web.Response:
+        rid, failure = await _prepare(request, expected_scope=SCOPE_GUIDE_REQUESTS_WRITE)
+        if failure is not None:
+            return failure
+        if not guide_exchange_enabled():
+            # 503 keeps the sender's event pending until this side is switched on.
+            return error_response("integration_unavailable", _MSG_NOT_ACTIONABLE, rid, 503)
+        recipient_id = _parse_path_id(request.match_info.get("recipientId", ""))
+        if recipient_id is None:
+            return error_response("validation_error", _MSG_INVALID, rid, 400)
+        try:
+            envelope = await _read_envelope(request)
+        except (ValueError, UnicodeError, json.JSONDecodeError, web.HTTPRequestEntityTooLarge):
+            return error_response("invalid_request", _MSG_INVALID, rid, 400)
+        if envelope["event_type"] != expected_event_type:
+            return error_response("invalid_request", _MSG_INVALID, rid, 400)
+        try:
+            result = receive(
+                event_id=envelope["event_id"],
+                recipient_id=recipient_id,
+                payload=envelope["payload"],
+            )
+        except GuideExchangeError as exc:
+            return _map_guide_exchange_error(exc, rid)
+        # Identical answer whether or not the guide is free, notified or stale (3.3).
+        return _applied_response(
+            rid=rid,
+            event_id=envelope["event_id"],
+            event_type=envelope["event_type"],
+            replayed=result["replayed"],
+        )
+
+    async def guide_request_published_handler(request: web.Request) -> web.Response:
+        return await _guide_request_handler(
+            request,
+            expected_event_type=EVENT_GUIDE_REQUEST_PUBLISHED,
+            receive=receive_guide_request_published,
+        )
+
+    async def guide_request_state_handler(request: web.Request) -> web.Response:
+        return await _guide_request_handler(
+            request,
+            expected_event_type=EVENT_GUIDE_REQUEST_STATE_CHANGED,
+            receive=receive_guide_request_state_changed,
+        )
+
     async def discovery_handler(request: web.Request) -> web.Response:
         rid, failure = await _prepare(request, expected_scope=SCOPE_CONNECTIONS_WRITE)
         if failure is not None:
@@ -1028,6 +1098,14 @@ def create_guide_operator_integration_app(
     app.router.add_post(
         "/integration/v1/assignments/{assignmentId}/expired",
         expired_handler,
+    )
+    app.router.add_post(
+        "/integration/v1/guide-request-recipients/{recipientId}/published",
+        guide_request_published_handler,
+    )
+    app.router.add_post(
+        "/integration/v1/guide-request-recipients/{recipientId}/state",
+        guide_request_state_handler,
     )
     app.router.add_post("/integration/v1/guides/discovery", discovery_handler)
     app.router.add_get(

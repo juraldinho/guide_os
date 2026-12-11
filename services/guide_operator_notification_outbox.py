@@ -15,6 +15,8 @@ NotificationType = Literal[
     "critical_confirmation_required",
     "assignment_cancellation",
     "connection_disconnection",
+    "guide_request_received",
+    "guide_request_closed",
 ]
 
 NOTIFICATION_TYPES: frozenset[str] = frozenset(
@@ -25,7 +27,12 @@ NOTIFICATION_TYPES: frozenset[str] = frozenset(
         "critical_confirmation_required",
         "assignment_cancellation",
         "connection_disconnection",
+        "guide_request_received",
+        "guide_request_closed",
     }
+)
+GUIDE_REQUEST_NOTIFICATION_TYPES: frozenset[str] = frozenset(
+    {"guide_request_received", "guide_request_closed"}
 )
 
 DELIVERY_STATUS_PENDING = "pending"
@@ -41,6 +48,10 @@ def deep_link_target_for_assignment(assignment_id: str) -> str:
     return f"guide_operator:assignment:{assignment_id}"
 
 
+def deep_link_target_for_guide_request(recipient_id: str) -> str:
+    return f"guide_operator:guide_request:{recipient_id}"
+
+
 def insert_guide_operator_guide_notification(
     conn: Any,
     *,
@@ -52,6 +63,7 @@ def insert_guide_operator_guide_notification(
     connection_id: str | None = None,
     assignment_id: str | None = None,
     version_number: int | None = None,
+    guide_request_recipient_id: str | None = None,
 ) -> None:
     """Insert one guide notification row on the caller's open write connection.
 
@@ -62,7 +74,18 @@ def insert_guide_operator_guide_notification(
         raise ValueError("unsupported guide notification type")
     if not isinstance(company_name, str) or not company_name.strip():
         raise ValueError("company_name is required for guide notifications")
-    if notification_type in {"connection_invitation", "connection_disconnection"}:
+    if notification_type in GUIDE_REQUEST_NOTIFICATION_TYPES:
+        if (
+            not guide_request_recipient_id
+            or connection_id is not None
+            or assignment_id is not None
+            or version_number is not None
+        ):
+            raise ValueError("guide request notifications require the recipient id only")
+        deep_link_target = deep_link_target_for_guide_request(guide_request_recipient_id)
+    elif guide_request_recipient_id is not None:
+        raise ValueError("guide_request_recipient_id is only for guide request notifications")
+    elif notification_type in {"connection_invitation", "connection_disconnection"}:
         if not connection_id or assignment_id is not None:
             raise ValueError("connection notifications require connection_id only")
         if version_number is not None:
@@ -88,8 +111,8 @@ def insert_guide_operator_guide_notification(
             source_event_id, guide_os_id, notification_type, company_name,
             connection_id, assignment_id, version_number, deep_link_target,
             created_at, delivery_status, delivered_at, failed_at,
-            attempt_count, last_error_code, next_attempt_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, 0, NULL, NULL)
+            attempt_count, last_error_code, next_attempt_at, guide_request_recipient_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, 0, NULL, NULL, ?)
         """,
         (
             source_event_id,
@@ -101,5 +124,6 @@ def insert_guide_operator_guide_notification(
             version_number,
             deep_link_target,
             created_at,
+            guide_request_recipient_id,
         ),
     )

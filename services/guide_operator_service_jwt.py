@@ -58,6 +58,7 @@ SCOPE_CANCELLATIONS_WRITE = "guide-operator:cancellations:write"
 SCOPE_AVAILABILITY_READ = "guide-operator:availability:read"
 SCOPE_CALENDAR_READ = "guide-operator:calendar:read"
 SCOPE_OPERATOR_RECONCILE = "guide-operator:reconcile"
+SCOPE_GUIDE_REQUESTS_WRITE = "guide-operator:guide-requests:write"
 
 INBOUND_SCOPES = frozenset(
     {
@@ -68,6 +69,7 @@ INBOUND_SCOPES = frozenset(
         SCOPE_AVAILABILITY_READ,
         SCOPE_CALENDAR_READ,
         SCOPE_OPERATOR_RECONCILE,
+        SCOPE_GUIDE_REQUESTS_WRITE,
     }
 )
 
@@ -77,6 +79,7 @@ SCOPE_ASSIGNMENTS_DECIDE = "guide-os:assignments:decide"
 SCOPE_VERSIONS_DECIDE = "guide-os:versions:decide"
 SCOPE_ASSIGNMENTS_READ = "guide-os:assignments:read"
 SCOPE_RECONCILE = "guide-os:reconcile"
+SCOPE_GUIDE_REQUESTS_RESPOND = "guide-os:guide-requests:respond"
 
 OUTBOUND_SCOPES = frozenset(
     {
@@ -85,6 +88,7 @@ OUTBOUND_SCOPES = frozenset(
         SCOPE_VERSIONS_DECIDE,
         SCOPE_ASSIGNMENTS_READ,
         SCOPE_RECONCILE,
+        SCOPE_GUIDE_REQUESTS_RESPOND,
     }
 )
 

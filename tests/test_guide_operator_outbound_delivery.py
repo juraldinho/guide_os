@@ -226,9 +226,11 @@ def test_delivery_scope_mapping(event_type: str, scope: str) -> None:
 
 
 def test_all_events_have_paths() -> None:
-    assert len(DELIVERABLE_EVENT_TYPES) == 8
+    assert len(DELIVERABLE_EVENT_TYPES) == 9
     for event_type in DELIVERABLE_EVENT_TYPES:
         field = "connection_id" if event_type == EVENT_CONNECTION_DECIDED else "assignment_id"
+        if event_type == "guide_request.response.v1":
+            field = "recipient_id"
         path = delivery_path(
             event_type,
             {field: "agg-1"},
@@ -397,6 +399,19 @@ def _payload_for(event_type: str, guide_os_id: str, aggregate_id: str) -> dict[s
             "reason": "Заболел",
             "actor": "guide",
             "cancelled_at": "2026-09-05T10:00:00+00:00",
+        }
+    if event_type == "guide_request.response.v1":
+        return {
+            "recipient_id": aggregate_id,
+            "request_id": str(uuid4()),
+            "guide_os_id": guide_os_id,
+            "response_id": str(uuid4()),
+            "response_seq": 1,
+            "action": "withdraw",
+            "kind": None,
+            "total_usd": None,
+            "comment": None,
+            "occurred_at": "2026-09-05T10:00:00+00:00",
         }
     raise AssertionError(event_type)
 

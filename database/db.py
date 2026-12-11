@@ -1487,63 +1487,7 @@ def _init_db_schema(conn: sqlite3.Connection) -> None:
 
     _migrate_guide_operator_outbox_delivery_columns(cursor)
 
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS guide_operator_guide_notifications (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        source_event_id TEXT NOT NULL UNIQUE,
-        guide_os_id TEXT NOT NULL,
-        notification_type TEXT NOT NULL CHECK(
-            notification_type IN (
-                'connection_invitation',
-                'assignment_offer',
-                'ordinary_version_change',
-                'critical_confirmation_required',
-                'assignment_cancellation',
-                'connection_disconnection'
-            )
-        ),
-        company_name TEXT NOT NULL,
-        connection_id TEXT,
-        assignment_id TEXT,
-        version_number INTEGER CHECK(
-            version_number IS NULL OR version_number >= 1
-        ),
-        deep_link_target TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        delivery_status TEXT NOT NULL DEFAULT 'pending' CHECK(
-            delivery_status IN ('pending', 'delivered', 'failed')
-        ),
-        delivered_at TEXT,
-        failed_at TEXT,
-        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
-        last_error_code TEXT,
-        next_attempt_at TEXT,
-        CHECK (
-            (
-                notification_type IN (
-                    'connection_invitation',
-                    'connection_disconnection'
-                )
-                AND connection_id IS NOT NULL
-                AND assignment_id IS NULL
-                AND version_number IS NULL
-            )
-            OR
-            (
-                notification_type IN (
-                    'assignment_offer',
-                    'ordinary_version_change',
-                    'critical_confirmation_required',
-                    'assignment_cancellation'
-                )
-                AND assignment_id IS NOT NULL
-                AND connection_id IS NULL
-                AND version_number IS NOT NULL
-                AND version_number >= 1
-            )
-        )
-    )
-    """)
+    cursor.execute(_guide_notifications_table_sql("guide_operator_guide_notifications"))
 
     cursor.execute("""
     CREATE INDEX IF NOT EXISTS idx_go_guide_notifications_guide_created
@@ -1554,6 +1498,8 @@ def _init_db_schema(conn: sqlite3.Connection) -> None:
     CREATE INDEX IF NOT EXISTS idx_go_guide_notifications_pending
     ON guide_operator_guide_notifications(delivery_status, created_at, id)
     """)
+
+    _create_guide_exchange_tables(cursor)
 
     # Recreate update trigger so GO7D1 metadata + GO7E2 occupancy allowlists apply.
     cursor.execute("DROP TRIGGER IF EXISTS trg_tours_operator_managed_no_update")
@@ -1993,6 +1939,260 @@ def _migrate_guide_operator_assignments_lifecycle(
         cursor.execute("PRAGMA foreign_keys = ON")
 
 
+_GUIDE_NOTIFICATION_COLUMNS = (
+    "id", "source_event_id", "guide_os_id", "notification_type", "company_name",
+    "connection_id", "assignment_id", "version_number", "deep_link_target", "created_at",
+    "delivery_status", "delivered_at", "failed_at", "attempt_count", "last_error_code",
+    "next_attempt_at",
+)
+_GUIDE_NOTIFICATION_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_go_guide_notifications_guide_created "
+    "ON guide_operator_guide_notifications(guide_os_id, created_at, id)",
+    "CREATE INDEX IF NOT EXISTS idx_go_guide_notifications_pending "
+    "ON guide_operator_guide_notifications(delivery_status, created_at, id)",
+)
+
+
+def _guide_notifications_table_sql(name: str, *, if_not_exists: bool = True) -> str:
+    """Guide notification table, including the Guide Exchange types (EX-2)."""
+    guard = "IF NOT EXISTS " if if_not_exists else ""
+    return f"""
+    CREATE TABLE {guard}{name} (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_event_id TEXT NOT NULL UNIQUE,
+        guide_os_id TEXT NOT NULL,
+        notification_type TEXT NOT NULL CHECK(
+            notification_type IN (
+                'connection_invitation',
+                'assignment_offer',
+                'ordinary_version_change',
+                'critical_confirmation_required',
+                'assignment_cancellation',
+                'connection_disconnection',
+                'guide_request_received',
+                'guide_request_closed'
+            )
+        ),
+        company_name TEXT NOT NULL,
+        connection_id TEXT,
+        assignment_id TEXT,
+        version_number INTEGER CHECK(
+            version_number IS NULL OR version_number >= 1
+        ),
+        deep_link_target TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        delivery_status TEXT NOT NULL DEFAULT 'pending' CHECK(
+            delivery_status IN ('pending', 'delivered', 'failed')
+        ),
+        delivered_at TEXT,
+        failed_at TEXT,
+        attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+        last_error_code TEXT,
+        next_attempt_at TEXT,
+        guide_request_recipient_id TEXT,
+        CHECK (
+            (
+                notification_type IN (
+                    'connection_invitation',
+                    'connection_disconnection'
+                )
+                AND connection_id IS NOT NULL
+                AND assignment_id IS NULL
+                AND version_number IS NULL
+                AND guide_request_recipient_id IS NULL
+            )
+            OR
+            (
+                notification_type IN (
+                    'assignment_offer',
+                    'ordinary_version_change',
+                    'critical_confirmation_required',
+                    'assignment_cancellation'
+                )
+                AND assignment_id IS NOT NULL
+                AND connection_id IS NULL
+                AND version_number IS NOT NULL
+                AND version_number >= 1
+                AND guide_request_recipient_id IS NULL
+            )
+            OR
+            (
+                notification_type IN (
+                    'guide_request_received',
+                    'guide_request_closed'
+                )
+                AND guide_request_recipient_id IS NOT NULL
+                AND connection_id IS NULL
+                AND assignment_id IS NULL
+                AND version_number IS NULL
+            )
+        )
+    )
+    """
+
+
+def _guide_notifications_need_exchange_rebuild(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' "
+        "AND name='guide_operator_guide_notifications'"
+    ).fetchone()
+    return row is not None and "'guide_request_received'" not in (row[0] or "")
+
+
+def _migrate_guide_operator_guide_notifications_exchange(
+    conn: sqlite3.Connection,
+) -> None:
+    """Widen the notification type and shape CHECKs for Guide Exchange (EX-2).
+
+    SQLite cannot alter a CHECK, so the table is rebuilt. The whole rebuild is one
+    BEGIN IMMEDIATE transaction: any failure rolls back and leaves the old table and its
+    rows untouched. The need is re-checked under the write lock, so concurrent or repeated
+    startups are no-ops. Every row keeps every column value, including its id; the
+    AUTOINCREMENT high-water mark and both indexes are restored.
+    """
+    if not _guide_notifications_need_exchange_rebuild(conn):
+        return
+    temporary = "guide_operator_guide_notifications__ex2"
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not _guide_notifications_need_exchange_rebuild(conn):
+                conn.rollback()
+                return
+            present = {
+                row[1]
+                for row in conn.execute(
+                    "PRAGMA table_info(guide_operator_guide_notifications)"
+                ).fetchall()
+            }
+            if not set(_GUIDE_NOTIFICATION_COLUMNS) <= present or present - set(
+                _GUIDE_NOTIFICATION_COLUMNS
+            ):
+                raise RuntimeError("Unexpected guide notification table shape")
+            before = conn.execute(
+                "SELECT COUNT(*) FROM guide_operator_guide_notifications"
+            ).fetchone()[0]
+            sequence = conn.execute(
+                "SELECT seq FROM sqlite_sequence "
+                "WHERE name='guide_operator_guide_notifications'"
+            ).fetchone()
+            columns = ", ".join(_GUIDE_NOTIFICATION_COLUMNS)
+            conn.execute(_guide_notifications_table_sql(temporary, if_not_exists=False))
+            conn.execute(
+                f"INSERT INTO {temporary} ({columns}) "
+                f"SELECT {columns} FROM guide_operator_guide_notifications ORDER BY id"
+            )
+            conn.execute("DROP TABLE guide_operator_guide_notifications")
+            conn.execute(
+                f"ALTER TABLE {temporary} RENAME TO guide_operator_guide_notifications"
+            )
+            for statement in _GUIDE_NOTIFICATION_INDEXES:
+                conn.execute(statement)
+            if sequence is not None:
+                conn.execute(
+                    "UPDATE sqlite_sequence SET seq = MAX(seq, ?) "
+                    "WHERE name='guide_operator_guide_notifications'",
+                    (sequence[0],),
+                )
+            after = conn.execute(
+                "SELECT COUNT(*) FROM guide_operator_guide_notifications"
+            ).fetchone()[0]
+            if after != before:
+                raise RuntimeError("Guide notification rebuild lost rows")
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        logger.info(
+            "Guide Operator notification table rebuilt for Guide Exchange rows=%s", before
+        )
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _create_guide_exchange_tables(cursor: sqlite3.Cursor) -> None:
+    """Guide Exchange recipient view, response history and inbox (contract 1.2)."""
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS guide_exchange_requests (
+        recipient_id TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL,
+        guide_os_id TEXT NOT NULL,
+        company_id TEXT NOT NULL,
+        company_name TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        days_json TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        day_count INTEGER NOT NULL CHECK(day_count BETWEEN 1 AND 31),
+        total_usd INTEGER NOT NULL CHECK(total_usd >= 1),
+        average_usd_cents INTEGER NOT NULL CHECK(average_usd_cents >= 0),
+        city_codes_json TEXT NOT NULL,
+        custom_cities_json TEXT NOT NULL,
+        role TEXT NOT NULL,
+        role_other_label TEXT,
+        language TEXT,
+        group_size INTEGER,
+        description TEXT,
+        response_deadline TEXT NOT NULL,
+        published_at TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(
+            state IN ('open', 'guide_selected', 'you_selected', 'closed')
+        ),
+        close_reason TEXT CHECK(
+            close_reason IS NULL OR close_reason IN (
+                'filled', 'cancelled', 'removed', 'offer_declined', 'offer_withdrawn'
+            )
+        ),
+        state_seq INTEGER NOT NULL CHECK(state_seq >= 1),
+        assignment_id TEXT,
+        my_response_state TEXT NOT NULL DEFAULT 'none' CHECK(
+            my_response_state IN ('none', 'active', 'withdrawn', 'lapsed')
+        ),
+        response_seq INTEGER NOT NULL DEFAULT 0 CHECK(response_seq >= 0),
+        notified_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK(start_date <= end_date),
+        CHECK((state = 'closed') = (close_reason IS NOT NULL))
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_guide_exchange_requests_guide_state
+    ON guide_exchange_requests(guide_os_id, state, end_date)
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS guide_exchange_responses (
+        response_id TEXT PRIMARY KEY,
+        recipient_id TEXT NOT NULL REFERENCES guide_exchange_requests(recipient_id),
+        response_seq INTEGER NOT NULL CHECK(response_seq >= 1),
+        action TEXT NOT NULL CHECK(action IN ('respond', 'withdraw', 'lapse')),
+        kind TEXT CHECK(kind IS NULL OR kind IN ('accept_rate', 'counter')),
+        total_usd INTEGER CHECK(total_usd IS NULL OR total_usd >= 1),
+        comment TEXT,
+        decision_event_id TEXT UNIQUE,
+        outbox_event_id TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        UNIQUE(recipient_id, response_seq),
+        CHECK(
+            (action = 'respond' AND kind IS NOT NULL AND total_usd IS NOT NULL)
+            OR (action != 'respond' AND kind IS NULL AND total_usd IS NULL
+                AND comment IS NULL)
+        )
+    )
+    """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS guide_exchange_inbox (
+        event_id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL,
+        recipient_id TEXT NOT NULL,
+        payload_hash TEXT NOT NULL,
+        result TEXT NOT NULL CHECK(result IN ('applied', 'stale')),
+        received_at TEXT NOT NULL
+    )
+    """)
+
+
 def init_db() -> None:
     """Initialize schema under an exclusive SQLite write lock.
 
@@ -2016,6 +2216,7 @@ def init_db() -> None:
                     # Autocommit: CHECK rebuild requires toggling foreign_keys.
                     _migrate_guide_operator_assignments_cancellation(conn)
                     _migrate_guide_operator_assignments_lifecycle(conn)
+                    _migrate_guide_operator_guide_notifications_exchange(conn)
                     conn.execute("BEGIN IMMEDIATE")
                     if _INIT_DB_PAUSE_HOOK is not None:
                         _INIT_DB_PAUSE_HOOK()

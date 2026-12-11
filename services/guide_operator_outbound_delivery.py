@@ -36,8 +36,11 @@ from services.guide_operator_service_auth_settings import (
     current_guide_operator_auth_clock,
     current_guide_operator_random_bytes,
 )
+from services.guide_exchange_service import EVENT_RESPONSE as EVENT_GUIDE_REQUEST_RESPONSE
+from services.guide_exchange_service import RESPONSE_KEYS as GUIDE_REQUEST_RESPONSE_KEYS
 from services.guide_operator_service_jwt import (
     SCOPE_ASSIGNMENTS_DECIDE,
+    SCOPE_GUIDE_REQUESTS_RESPOND,
     SCOPE_CONNECTIONS_DECIDE,
     SCOPE_VERSIONS_DECIDE,
     GuideOSOutboundJWTAccessTokenProvider,
@@ -65,6 +68,7 @@ DELIVERABLE_EVENT_TYPES = frozenset(
         EVENT_CRITICAL_VERSION_DECIDED,
         EVENT_VERSION_ACKNOWLEDGED,
         EVENT_ASSIGNMENT_DAYS_CANCELLED,
+        EVENT_GUIDE_REQUEST_RESPONSE,
     }
 )
 
@@ -77,6 +81,7 @@ _EVENT_SCOPE = {
     EVENT_CRITICAL_VERSION_DECIDED: SCOPE_VERSIONS_DECIDE,
     EVENT_VERSION_ACKNOWLEDGED: SCOPE_VERSIONS_DECIDE,
     EVENT_ASSIGNMENT_DAYS_CANCELLED: SCOPE_ASSIGNMENTS_DECIDE,
+    EVENT_GUIDE_REQUEST_RESPONSE: SCOPE_GUIDE_REQUESTS_RESPOND,
 }
 
 _PATH_ID_FIELD = {
@@ -88,6 +93,7 @@ _PATH_ID_FIELD = {
     EVENT_CRITICAL_VERSION_DECIDED: "assignment_id",
     EVENT_VERSION_ACKNOWLEDGED: "assignment_id",
     EVENT_ASSIGNMENT_DAYS_CANCELLED: "assignment_id",
+    EVENT_GUIDE_REQUEST_RESPONSE: "recipient_id",
 }
 
 _PATH_TEMPLATE = {
@@ -107,6 +113,9 @@ _PATH_TEMPLATE = {
         "/integration/v1/assignments/{path_id}/version-acknowledged"
     ),
     EVENT_ASSIGNMENT_DAYS_CANCELLED: "/integration/v1/assignments/{path_id}/days-cancelled",
+    EVENT_GUIDE_REQUEST_RESPONSE: (
+        "/integration/v1/guide-request-recipients/{path_id}/response"
+    ),
 }
 
 _PAYLOAD_KEYS = {
@@ -184,6 +193,7 @@ _PAYLOAD_KEYS = {
         }
     ),
     EVENT_ASSIGNMENT_DAYS_CANCELLED: CANCELLATION_PAYLOAD_KEYS,
+    EVENT_GUIDE_REQUEST_RESPONSE: GUIDE_REQUEST_RESPONSE_KEYS,
 }
 
 ERROR_TIMEOUT = "timeout"

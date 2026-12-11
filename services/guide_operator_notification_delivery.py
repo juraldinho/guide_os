@@ -31,7 +31,11 @@ from services.guide_operator_notification_delivery_settings import (
     GuideOperatorNotificationDeliveryConfigurationError,
     GuideOperatorNotificationDeliverySettings,
 )
-from services.guide_operator_notification_outbox import NOTIFICATION_TYPES
+from services.guide_exchange_service import guide_exchange_enabled, notification_request
+from services.guide_operator_notification_outbox import (
+    GUIDE_REQUEST_NOTIFICATION_TYPES,
+    NOTIFICATION_TYPES,
+)
 from services.guide_operator_assignment_service import get_assignment_projection_for_guide, GuideOperatorAssignmentError
 from utils.guide_os_identity import GuideOsIdentityError, validate_guide_os_id
 
@@ -253,9 +257,44 @@ def _explicit_days_lines(scope: dict[str, Any], package: dict[str, Any]) -> str:
     return lines
 
 
+def _request_dates(dates: list[str]) -> str:
+    shown = ", ".join(_short_date(value) for value in dates[:6])
+    return shown + (f" и ещё {len(dates) - 6}" if len(dates) > 6 else "")
+
+
+def guide_request_notification_content(
+    row: dict[str, Any], public_url: str
+) -> tuple[str, str, str]:
+    """Guide Exchange messages (contract 8); text is read from the guide's own row."""
+    if not guide_exchange_enabled():
+        raise ValueError("guide exchange is disabled")
+    request = notification_request(
+        str(row["guide_os_id"]), str(row.get("guide_request_recipient_id") or "")
+    )
+    if request is None:
+        raise ValueError("guide request unavailable")
+    company = str(row["company_name"]).strip()
+    dates = _request_dates([day["date"] for day in json.loads(request["days_json"])])
+    if row["notification_type"] == "guide_request_received":
+        total, count = int(request["total_usd"]), int(request["day_count"])
+        average = (2 * total + count) // (2 * count)
+        approx = "" if total % count == 0 else "≈ "
+        text = (
+            f"{company} ищет гида на {dates}, оплата {total} $ ({approx}{average} $ в день). "
+            "Откройте запрос в приложении."
+        )
+    elif request["state"] == "closed" and request["close_reason"] == "cancelled":
+        text = f"Запрос {company} на {dates} отменён."
+    else:
+        text = f"По запросу {company} на {dates} выбран другой гид."
+    return text, public_url, BUTTON_TEXT
+
+
 def assignment_notification_content(row: dict[str, Any], public_url: str) -> tuple[str, str, str]:
     """Read the immutable snapshot only after binding the notification to its guide."""
     kind = row["notification_type"]
+    if kind in GUIDE_REQUEST_NOTIFICATION_TYPES:
+        return guide_request_notification_content(row, public_url)
     text = render_notification_text(kind, row["company_name"])
     if kind == "assignment_cancellation" and any(
         item["event_id"] == row.get("source_event_id") and not item["whole"]

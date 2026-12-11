@@ -17,6 +17,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
+from services.guide_exchange_service import (
+    SWEEP_INTERVAL_SECONDS as GUIDE_EXCHANGE_SWEEP_INTERVAL_SECONDS,
+    guide_exchange_enabled,
+    sweep_lapsed_responses,
+)
 from services.guide_operator_outbound_delivery import (
     GuideOperatorOutboundHttpClient,
     OutboundDeliveryResult,
@@ -255,6 +260,7 @@ class GuideOperatorOutboundDeliveryWorker:
         self._random_bytes = random_bytes
         self._stop = threading.Event()
         self._cycle_lock = threading.Lock()
+        self._last_exchange_sweep: float | None = None
 
     def request_stop(self) -> None:
         logger.info("Guide Operator outbound worker stopping")
@@ -280,8 +286,31 @@ class GuideOperatorOutboundDeliveryWorker:
                 break
             self._sleep_for(self.settings.poll_interval_seconds)
 
+    def _sweep_guide_exchange(self) -> None:
+        """Guide Exchange B7 lapse sweep, at most every 5 minutes, only with its flag on.
+
+        Lapse events are queued before this cycle's deliveries, so they leave in the same cycle.
+        """
+        if not guide_exchange_enabled():
+            return
+        moment = time.monotonic()
+        if (
+            self._last_exchange_sweep is not None
+            and moment - self._last_exchange_sweep < GUIDE_EXCHANGE_SWEEP_INTERVAL_SECONDS
+        ):
+            return
+        self._last_exchange_sweep = moment
+        try:
+            lapsed = sweep_lapsed_responses()
+        except Exception:
+            logger.exception("Guide Exchange lapse sweep failed")
+            return
+        if lapsed:
+            logger.info("Guide Exchange lapse sweep lapsed=%d", lapsed)
+
     def _run_cycle_locked(self) -> list[OutboundDeliveryResult]:
         results: list[OutboundDeliveryResult] = []
+        self._sweep_guide_exchange()
         for _ in range(self.settings.batch_size):
             if self._stop.is_set():
                 break

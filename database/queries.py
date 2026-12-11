@@ -3225,7 +3225,8 @@ def is_guide_operator_guide_notification_current(
         notification = conn.execute(
             """
             SELECT guide_os_id, notification_type, connection_id,
-                   assignment_id, version_number, source_event_id
+                   assignment_id, version_number, source_event_id,
+                   guide_request_recipient_id
             FROM guide_operator_guide_notifications
             WHERE id = ?
             LIMIT 1
@@ -3237,6 +3238,28 @@ def is_guide_operator_guide_notification_current(
 
         notification_type = str(notification["notification_type"])
         guide_os_id = str(notification["guide_os_id"])
+        if notification_type in {"guide_request_received", "guide_request_closed"}:
+            request = conn.execute(
+                """
+                SELECT state, close_reason, my_response_state,
+                       julianday(response_deadline) > julianday(?) AS open_deadline
+                FROM guide_exchange_requests
+                WHERE recipient_id = ? AND guide_os_id = ?
+                LIMIT 1
+                """,
+                (now_iso, notification["guide_request_recipient_id"], guide_os_id),
+            ).fetchone()
+            if request is None or request["open_deadline"] is None:
+                return None
+            if notification_type == "guide_request_received":
+                return request["state"] == "open" and request["open_deadline"] == 1
+            return request["my_response_state"] != "none" and (
+                request["state"] == "guide_selected"
+                or (
+                    request["state"] == "closed"
+                    and request["close_reason"] in ("filled", "cancelled")
+                )
+            )
         if notification_type in {
             "connection_invitation",
             "connection_disconnection",
