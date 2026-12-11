@@ -543,7 +543,7 @@ export const t = {
   guideRequestWithdraw: 'Отозвать отклик',
   guideRequestBack: '← Назад к запросу',
   guideRequestChoiceLegend: 'Какую оплату вы предлагаете?',
-  guideRequestChoiceAccept: 'Согласен на оплату компании',
+  guideRequestChoiceAccept: 'Принять оплату компании',
   guideRequestChoiceCounter: 'Предложить свою цену',
   guideRequestModeTotal: 'За весь период',
   guideRequestModePerDay: 'В среднем за день',
@@ -552,7 +552,7 @@ export const t = {
   guideRequestResultTotal: 'Итого за весь период',
   guideRequestPriceInvalid: 'Введите целое число от 1, без копеек и пробелов.',
   guideRequestPriceSame:
-    'Эта сумма равна оплате компании. Выберите «Согласен на оплату компании» или укажите другую.',
+    'Эта сумма равна оплате компании. Выберите «Принять оплату компании» или укажите другую.',
   guideRequestComment: 'Комментарий (необязательно)',
   guideRequestSend: 'Отправить отклик',
   guideRequestSending: 'Отправляем…',

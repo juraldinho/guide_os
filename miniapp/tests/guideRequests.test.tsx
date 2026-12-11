@@ -190,6 +190,7 @@ describe('Guide Exchange responding', () => {
   it("agrees to the company's pay with a trimmed comment", async () => {
     const respond = vi.spyOn(guideOsClient, 'respondToGuideRequest');
     await openForm();
+    expect(screen.getByRole('radio', { name: /Принять оплату компании/ })).toBeTruthy();
     expect(result()).toContain('320 $');
     fireEvent.change(screen.getByTestId('go-request-comment'), {
       target: { value: '  Буду рад  ' },
