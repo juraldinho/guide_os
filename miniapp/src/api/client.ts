@@ -36,6 +36,10 @@ import type {
   GuideOperatorConnection,
   GuideOperatorConnectionDecisionInput,
   GuideOperatorConnectionDecisionResult,
+  GuideRequest,
+  GuideRequestActionResult,
+  GuideRequestRespondInput,
+  GuideRequestWithdrawInput,
   PersonalCommission,
   PersonalCommissionInput,
   PersonalPlace,
@@ -141,4 +145,14 @@ export interface GuideOsClient {
     connectionId: string,
     input: GuideOperatorCalendarAccessUpdateInput,
   ): Promise<GuideOperatorCalendarAccessUpdateResult>;
+  listGuideRequests(): Promise<GuideRequest[]>;
+  getGuideRequest(recipientId: string): Promise<GuideRequest>;
+  respondToGuideRequest(
+    recipientId: string,
+    input: GuideRequestRespondInput,
+  ): Promise<GuideRequestActionResult>;
+  withdrawGuideRequestResponse(
+    recipientId: string,
+    input: GuideRequestWithdrawInput,
+  ): Promise<GuideRequestActionResult>;
 }

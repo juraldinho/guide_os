@@ -427,6 +427,112 @@ a { color: var(--color-action-primary); }
 .guide-operator-connection-badge.status-disconnected {
   color: #64748b;
 }
+.guide-operator-requests {
+  margin-bottom: var(--space-md);
+}
+.go-request-list,
+.go-request-days {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.go-request-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  color: inherit;
+}
+.go-request-pay {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 17px;
+}
+.go-request-pay .text-muted { font-size: 13px; }
+.go-request-status-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-top: 4px;
+}
+.go-request-status {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--color-status-dayoff-bg);
+}
+.go-request-status.is-open { background: var(--color-status-info-bg); }
+.go-request-status.is-waiting { background: var(--color-status-reserved-bg); }
+.go-request-status.is-success { background: var(--color-status-success-bg); }
+.go-request-notice {
+  padding: var(--space-sm);
+  border-radius: var(--radius-md);
+  background: var(--color-status-error-bg);
+}
+.go-request-mine {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+.go-request-subtitle { margin: var(--space-md) 0 6px; }
+.go-request-days li {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.go-request-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.go-request-form p { margin: 0; }
+.go-request-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.go-request-choice legend {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+.go-request-choice label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.go-request-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.go-request-field input,
+.go-request-field textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 16px;
+}
+
 .guide-operator-calendar-access {
   margin-bottom: var(--space-md);
 }

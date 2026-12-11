@@ -1,4 +1,4 @@
-import type { CalendarEntry, GuideProfile } from '../types';
+import type { CalendarEntry, GuideProfile, GuideRequest } from '../types';
 
 export const MOCK_PROFILE: GuideProfile = {
   name: 'Алишер Каримов',
@@ -127,3 +127,100 @@ export const INITIAL_ENTRIES: CalendarEntry[] = [
     },
   },
 ];
+
+const NO_RESPONSE: GuideRequest['myResponse'] = {
+  state: 'none',
+  kind: null,
+  totalUsd: null,
+  averageUsd: null,
+  comment: null,
+  at: null,
+};
+
+/** Company requests. Deadlines are relative to now so the demo stays actionable. */
+export function buildMockGuideRequests(): GuideRequest[] {
+  const inDays = (count: number) => new Date(Date.now() + count * 86_400_000).toISOString();
+  return [
+    {
+      recipientId: 'gxr_open_01',
+      companyName: 'Registan Travel',
+      role: 'main_guide',
+      roleOtherLabel: null,
+      days: [
+        { date: '2027-05-12', amountUsd: 100 },
+        { date: '2027-05-13', amountUsd: 100 },
+        { date: '2027-05-14', amountUsd: 120 },
+      ],
+      totalUsd: 320,
+      averageUsd: 106.67,
+      dayCount: 3,
+      cityCodes: ['samarkand', 'bukhara'],
+      customCities: ['Нурата'],
+      language: 'Французский',
+      groupSize: 12,
+      description: 'Группа из Франции. Нужен гид с опытом по историческим маршрутам.',
+      responseDeadline: inDays(3),
+      state: 'open',
+      closeReason: null,
+      assignmentId: null,
+      myResponse: { ...NO_RESPONSE },
+    },
+    {
+      recipientId: 'gxr_active_01',
+      companyName: 'Orient Voyage',
+      role: 'other',
+      roleOtherLabel: 'Гид гастрономического тура',
+      days: [
+        { date: '2027-06-03', amountUsd: 90 },
+        { date: '2027-06-04', amountUsd: 90 },
+      ],
+      totalUsd: 180,
+      averageUsd: 90,
+      dayCount: 2,
+      cityCodes: ['tashkent'],
+      customCities: [],
+      language: null,
+      groupSize: null,
+      description: null,
+      responseDeadline: inDays(5),
+      state: 'open',
+      closeReason: null,
+      assignmentId: null,
+      myResponse: {
+        state: 'active',
+        kind: 'counter',
+        totalUsd: 220,
+        averageUsd: 110,
+        comment: 'Знаю лучшие места плова.',
+        at: inDays(-1),
+      },
+    },
+    {
+      recipientId: 'gxr_closed_01',
+      companyName: 'Ark Tours',
+      role: 'local_guide',
+      roleOtherLabel: null,
+      days: [{ date: '2027-04-20', amountUsd: 80 }],
+      totalUsd: 80,
+      averageUsd: 80,
+      dayCount: 1,
+      cityCodes: ['khiva'],
+      customCities: [],
+      language: 'Английский',
+      groupSize: 6,
+      description: null,
+      responseDeadline: inDays(-2),
+      state: 'closed',
+      closeReason: 'filled',
+      assignmentId: null,
+      myResponse: {
+        state: 'active',
+        kind: 'accept_rate',
+        totalUsd: 80,
+        averageUsd: 80,
+        comment: null,
+        at: inDays(-3),
+      },
+    },
+  ];
+}

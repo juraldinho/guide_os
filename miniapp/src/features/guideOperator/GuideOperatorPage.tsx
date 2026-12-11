@@ -18,6 +18,7 @@ import { guideOperatorRoleLabel as roleLabel } from '@/features/calendar/lib/day
 import { t } from '@/i18n/strings';
 import { CancellationHistory, GuideCancellation, cancelledBannerText } from './GuideCancellation';
 import { CalendarAccessSection } from './CalendarAccessSection';
+import { GuideRequestsSection } from './GuideRequestsSection';
 
 type ListError = 'offline' | 'generic';
 type ConfirmKind = 'accept' | 'decline' | 'confirm_critical' | 'reject_critical' | null;
@@ -1384,6 +1385,15 @@ export function GuideOperatorPage() {
             </p>
           ) : null}
         </section>
+      ) : null}
+
+      {!loading ? (
+        <GuideRequestsSection
+          refreshKey={connections
+            .filter((row) => row.status === 'confirmed')
+            .map((row) => row.id)
+            .join(',')}
+        />
       ) : null}
 
       {!loading && !listError ? (

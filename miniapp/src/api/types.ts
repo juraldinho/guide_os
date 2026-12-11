@@ -631,3 +631,57 @@ export interface GuideOperatorCalendarAccessUpdateResult {
   grantedMonths: string[];
   fullAccess: boolean;
 }
+
+/** Guide Exchange: a company's request for a guide, as the addressed guide sees it. */
+export type GuideRequestState = 'open' | 'guide_selected' | 'you_selected' | 'closed';
+export type GuideRequestCloseReason =
+  | 'filled'
+  | 'cancelled'
+  | 'removed'
+  | 'offer_declined'
+  | 'offer_withdrawn';
+export type GuideRequestResponseState = 'none' | 'active' | 'withdrawn' | 'lapsed';
+export type GuideRequestResponseKind = 'accept_rate' | 'counter';
+
+export interface GuideRequestMyResponse {
+  state: GuideRequestResponseState;
+  kind: GuideRequestResponseKind | null;
+  totalUsd: number | null;
+  averageUsd: number | null;
+  comment: string | null;
+  at: string | null;
+}
+
+export interface GuideRequest {
+  recipientId: string;
+  companyName: string;
+  role: string;
+  roleOtherLabel: string | null;
+  days: { date: string; amountUsd: number }[];
+  totalUsd: number;
+  averageUsd: number;
+  dayCount: number;
+  cityCodes: string[];
+  customCities: string[];
+  language: string | null;
+  groupSize: number | null;
+  description: string | null;
+  responseDeadline: string;
+  state: GuideRequestState;
+  closeReason: GuideRequestCloseReason | null;
+  assignmentId: string | null;
+  myResponse: GuideRequestMyResponse;
+}
+
+export interface GuideRequestRespondInput {
+  decisionEventId: string;
+  kind: GuideRequestResponseKind;
+  totalUsd: number;
+  comment: string | null;
+}
+
+export interface GuideRequestWithdrawInput {
+  decisionEventId: string;
+}
+
+export type GuideRequestActionResult = GuideRequest & { replayed: boolean };

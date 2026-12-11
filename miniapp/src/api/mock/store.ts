@@ -37,6 +37,10 @@ import type {
   GuideOperatorCalendarAccess,
   GuideOperatorCalendarAccessUpdateInput,
   GuideOperatorCalendarAccessUpdateResult,
+  GuideRequest,
+  GuideRequestActionResult,
+  GuideRequestRespondInput,
+  GuideRequestWithdrawInput,
   GuideOperatorConnection,
   GuideOperatorConnectionDecisionInput,
   GuideOperatorConnectionDecisionResult,
@@ -626,7 +630,9 @@ const INITIAL_GUIDE_OPERATOR_DETAILS: Record<string, GuideOperatorAssignmentDeta
 import { buildAvailabilityPreview } from '@/features/reports/lib/availability';
 import { calcSummary } from '@/features/reports/lib/summary';
 import { occurredAtToBusinessDate } from '@/features/guideshop/lib/commissionMoney';
-import { INITIAL_ENTRIES, MOCK_PROFILE } from './data';
+import { INITIAL_ENTRIES, MOCK_PROFILE,
+  buildMockGuideRequests,
+} from './data';
 
 const MOCK_GUIDE_TYPE_LABELS: Record<GuideTypeCode, string> = {
   local: 'Локальный гид',
@@ -1115,6 +1121,24 @@ function calcCommissionReportsSummary(
 }
 
 const dailyTips = new Map<string, number>();
+
+let guideRequests: GuideRequest[] = buildMockGuideRequests();
+const guideRequestDecisions = new Map<string, string>();
+
+function findGuideRequest(recipientId: string): GuideRequest {
+  const row = guideRequests.find((item) => item.recipientId === recipientId);
+  if (!row) throw new ApiError('not_found', 'Запрос не найден.', 404);
+  return row;
+}
+
+/** True when this decision id already applied the same action. */
+function isReplayedGuideRequestDecision(id: string, fingerprint: string): boolean {
+  const prior = guideRequestDecisions.get(id);
+  if (prior !== undefined && prior !== fingerprint) {
+    throw new ApiError('idempotency_conflict', 'Конфликт идемпотентности запроса.', 409);
+  }
+  return prior !== undefined;
+}
 
 function validateTipDate(date: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < '0001-01-01' ||
@@ -1801,6 +1825,70 @@ export const mockClient: GuideOsClient = {
       fullAccess: guideOperatorCalendarFullAccess.has(connectionId),
     };
   },
+
+  async listGuideRequests(): Promise<GuideRequest[]> {
+    return structuredClone(guideRequests);
+  },
+
+  async getGuideRequest(recipientId: string): Promise<GuideRequest> {
+    return structuredClone(findGuideRequest(recipientId));
+  },
+
+  async respondToGuideRequest(
+    recipientId: string,
+    input: GuideRequestRespondInput,
+  ): Promise<GuideRequestActionResult> {
+    const row = findGuideRequest(recipientId);
+    const fingerprint = JSON.stringify([
+      recipientId, 'respond', input.kind, input.totalUsd, input.comment,
+    ]);
+    if (isReplayedGuideRequestDecision(input.decisionEventId, fingerprint)) {
+      return { ...structuredClone(row), replayed: true };
+    }
+    if (row.myResponse.state === 'active') {
+      throw new ApiError('response_exists', 'Вы уже откликнулись на этот запрос.', 409);
+    }
+    if (row.state !== 'open' || Date.parse(row.responseDeadline) <= Date.now()) {
+      throw new ApiError('request_not_available', 'Запрос больше недоступен.', 409);
+    }
+    if (
+      !Number.isInteger(input.totalUsd) ||
+      input.totalUsd < 1 ||
+      (input.kind === 'accept_rate') !== (input.totalUsd === row.totalUsd)
+    ) {
+      throw new ApiError('validation_error', 'Проверьте сумму.', 400);
+    }
+    row.myResponse = {
+      state: 'active',
+      kind: input.kind,
+      totalUsd: input.totalUsd,
+      averageUsd: Math.round((input.totalUsd / row.dayCount) * 100) / 100,
+      comment: input.comment,
+      at: new Date().toISOString(),
+    };
+    guideRequestDecisions.set(input.decisionEventId, fingerprint);
+    return { ...structuredClone(row), replayed: false };
+  },
+
+  async withdrawGuideRequestResponse(
+    recipientId: string,
+    input: GuideRequestWithdrawInput,
+  ): Promise<GuideRequestActionResult> {
+    const row = findGuideRequest(recipientId);
+    const fingerprint = JSON.stringify([recipientId, 'withdraw']);
+    if (isReplayedGuideRequestDecision(input.decisionEventId, fingerprint)) {
+      return { ...structuredClone(row), replayed: true };
+    }
+    if (
+      row.myResponse.state !== 'active' ||
+      (row.state !== 'open' && row.state !== 'guide_selected')
+    ) {
+      throw new ApiError('not_actionable', 'Это действие сейчас недоступно.', 409);
+    }
+    row.myResponse = { ...row.myResponse, state: 'withdrawn', at: new Date().toISOString() };
+    guideRequestDecisions.set(input.decisionEventId, fingerprint);
+    return { ...structuredClone(row), replayed: false };
+  },
 };
 
 function decideMockConnection(
@@ -2041,6 +2129,8 @@ export function __testAnalyticsEvents(): MiniAppAnalyticsEventName[] {
 
 export function __resetMockStore() {
   dailyTips.clear();
+  guideRequests = buildMockGuideRequests();
+  guideRequestDecisions.clear();
   analyticsEvents.length = 0;
   entries.length = 0;
   entries.push(...INITIAL_ENTRIES.map((e) => ({ ...e })));

@@ -42,6 +42,10 @@ import type {
   GuideOperatorCalendarAccess,
   GuideOperatorCalendarAccessUpdateInput,
   GuideOperatorCalendarAccessUpdateResult,
+  GuideRequest,
+  GuideRequestActionResult,
+  GuideRequestRespondInput,
+  GuideRequestWithdrawInput,
   GuideOperatorConnection,
   GuideOperatorConnectionDecisionInput,
   GuideOperatorConnectionDecisionResult,
@@ -860,6 +864,46 @@ export function createHttpClient(): GuideOsClient {
               ? { fullAccess: input.fullAccess }
               : { grantMonths: input.grantMonths, revokeMonths: input.revokeMonths },
           ),
+        },
+      );
+    },
+
+    async listGuideRequests() {
+      const data = await apiRequest<{ requests: GuideRequest[] }>(
+        '/app/v1/guide-operator/requests',
+      );
+      return data.requests;
+    },
+
+    async getGuideRequest(recipientId: string) {
+      return apiRequest<GuideRequest>(
+        `/app/v1/guide-operator/requests/${encodeURIComponent(recipientId)}`,
+      );
+    },
+
+    async respondToGuideRequest(recipientId: string, input: GuideRequestRespondInput) {
+      return apiRequest<GuideRequestActionResult>(
+        `/app/v1/guide-operator/requests/${encodeURIComponent(recipientId)}/respond`,
+        {
+          method: 'POST',
+          headers: { 'Idempotency-Key': input.decisionEventId },
+          body: JSON.stringify({
+            decisionEventId: input.decisionEventId,
+            kind: input.kind,
+            totalUsd: input.totalUsd,
+            comment: input.comment,
+          }),
+        },
+      );
+    },
+
+    async withdrawGuideRequestResponse(recipientId: string, input: GuideRequestWithdrawInput) {
+      return apiRequest<GuideRequestActionResult>(
+        `/app/v1/guide-operator/requests/${encodeURIComponent(recipientId)}/withdraw`,
+        {
+          method: 'POST',
+          headers: { 'Idempotency-Key': input.decisionEventId },
+          body: JSON.stringify({ decisionEventId: input.decisionEventId }),
         },
       );
     },
