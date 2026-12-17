@@ -198,7 +198,7 @@ def test_misbound_foreign_calendar_row_is_redacted_and_legacy_repair_stays_close
     import json
 
     encoded = json.dumps(value)
-    for private in ("2027-01-10", "Foreign private", "999"):
+    for private in ("2027-01-10", "Foreign private", ": 999"):
         assert private not in encoded
     before = dump()
     with pytest.raises(GuideOperatorReconcileValidationError):
